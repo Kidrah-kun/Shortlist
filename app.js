@@ -3,6 +3,7 @@ import {
   sources, stageColors, stages,
 } from "./jobs.js";
 import { payLabel, workMode } from "./discovery.js";
+import { identifyRoles } from "./resume.js";
 
 const app = document.querySelector("#app");
 const dialog = document.querySelector("#dialog");
@@ -56,6 +57,7 @@ let page = pageFromHash();
 let tab = "saved";
 let search = "";
 let stageFilter = "";
+let roleStatus = "";
 
 function pageFromHash() {
   const hash = location.hash.slice(1);
@@ -80,9 +82,39 @@ function save(patch) {
   }
 }
 
-function activeProfile() {
-  return state.profile;
+async function api(endpoint, options) {
+  let response;
+  try {
+    response = await fetch(`/api/${endpoint}`, { method: "POST", ...options });
+  } catch {
+    throw new Error("Couldn’t reach the local Shortlist server.");
+  }
+  let data;
+  try { data = await response.json(); } catch {
+    throw new Error("Start Shortlist with node server.mjs to use this feature.");
+  }
+  if (!response.ok) throw new Error(data.error || "Request failed.");
+  return data;
 }
+
+const postJSON = (endpoint, data) => api(endpoint, {
+  headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+});
+
+function roleSuggestions() {
+  const p = state.profile;
+  return p.roleAnalysis || identifyRoles(p.resumeText || "", p.skills);
+}
+
+function activeProfile() {
+  const p = state.profile;
+  const suggestions = roleSuggestions();
+  return {
+    ...p, skills: p.skills || suggestions.skills.join(", "),
+    roles: p.roles || suggestions.roles.filter(role => role.kind === "Strong match").map(role => role.title).join(", "),
+  };
+}
+
 const matchFor = job => analyze(job, activeProfile());
 const scoreBadge = job => {
   const fit = matchFor(job);
@@ -147,7 +179,7 @@ function render() {
       </div>
     </header>
     <main class="content ${page === "overview" ? "overview-content" : ""}" id="main">${{ overview, tracker, profile }[page]()}</main>
-    <footer class="workspace-footer">${icon("lock")} Local workspace <span>Saved jobs and profile stay in this browser.</span></footer>
+    <footer class="workspace-footer">${icon("lock")} Local workspace <span>Saved jobs and résumé stay in this browser.</span></footer>
   </div>`;
 }
 
@@ -245,29 +277,48 @@ function tracker() {
 }
 
 
-function profile() {
-  const p = state.profile;
-  return `${title("PREFERENCES", "My profile", "Set the preferences Shortlist uses to estimate fit.")}
-    <section class="card">
-      <form id="profile-form" class="form-stack">
-        <div class="form-grid">
-          <label class="field">Your name<input name="name" maxlength="100" autocomplete="name" value="${h(p.name)}"></label>
-          <label class="field">Target roles<input name="roles" maxlength="240" value="${h(p.roles)}"></label>
-          <label class="field">Preferred locations<input name="location" maxlength="240" value="${h(p.location)}"></label>
-          <label class="field">Skills<input name="skills" maxlength="500" value="${h(p.skills)}"></label>
-          <label class="field wide">Project and experience highlights<textarea name="evidence" rows="5" maxlength="5000">${h(p.evidence)}</textarea></label>
-        </div>
-        <div class="actions"><button class="button primary">Save profile</button></div>
-      </form>
-    </section>`;
+function resumeSuggestions() {
+  const { skills, roles } = roleSuggestions();
+  return `<section class="card form-stack">
+    <div><h2>Roles from your résumé</h2><p class="subtle">Suggestions are based on skills in your profile and extracted résumé text.</p></div>
+    ${skills.length ? `<p class="subtle"><strong>Detected skills:</strong> ${h(skills.join(", "))}</p>` : ""}
+    ${roles.map(role => `<div class="role-suggestion">
+      <div class="section-top"><div><strong>${h(role.title)}</strong><p>${h(role.matched.join(", "))}</p></div><span class="chip ${role.kind === "Stretch" ? "neutral" : "fit"}">${h(role.kind)}</span></div>
+      ${role.gaps.length ? `<p class="subtle"><strong>Build next:</strong> ${h(role.gaps.join(", "))}</p>` : ""}
+    </div>`).join("") || `<p class="subtle">${state.profile.resumeText ? "No strong role suggestions from the local skill matcher." : "Upload and save your résumé to get suggestions here."}</p>`}
+  </section>`;
 }
 
-function saveProfile(form) {
-  if (save({ profile: { ...emptyProfile, ...formValues(form) } })) {
-    render();
-    notify("Profile saved. Your fit estimates are up to date.");
-  }
+function profile() {
+  const p = state.profile;
+  return `${title("PREFERENCES", "My profile", "Set the signals Shortlist uses to rank roles.")}
+    <div class="two-cols">
+      <section class="card"><div class="section-top"><div><h2>Your résumé</h2><p>Upload it to automatically extract text and suggest roles.</p></div></div>
+        <form id="profile-form" class="form-stack">
+          <div class="form-grid">
+            <label class="field">Upload résumé<input type="file" name="resume" accept=".pdf,.docx"><span class="subtle">PDF or DOCX, up to 2 MB. Choosing a file saves it automatically.</span></label>
+          </div>
+          <p class="subtle">${state.attachment ? `Saved file: ${h(state.attachment.name)}` : "No résumé attached yet."}</p>
+          <label class="field">Extracted résumé text<textarea name="resumeText" rows="5" maxlength="16000" placeholder="Text appears here after upload. You can edit or paste it.">${h(p.resumeText)}</textarea></label>
+          ${state.attachment ? '<label><input type="checkbox" name="removeResume"> Remove saved résumé and extracted text</label>' : ""}
+          <details class="source-picker"><summary>Optional career preferences</summary>
+          <div class="form-grid">
+            <label class="field">Your name<input name="name" maxlength="100" autocomplete="name" value="${h(p.name)}"></label>
+            <label class="field">Target roles<input name="roles" maxlength="240" placeholder="Design Intern, Frontend Intern" value="${h(p.roles)}"></label>
+            <label class="field">Preferred locations<input name="location" maxlength="240" placeholder="Remote, Bengaluru" value="${h(p.location)}"></label>
+            <label class="field">Skills<input name="skills" maxlength="500" placeholder="React, Figma, SQL" value="${h(p.skills)}"></label>
+            <label class="field wide">Résumé highlights <span class="subtle">Add one accurate project or achievement per line to compare with job descriptions.</span><textarea name="evidence" rows="5" maxlength="5000" placeholder="I built a React dashboard for a student club.">${h(p.evidence)}</textarea></label>
+          </div>
+          </details>
+          <div class="actions"><button class="button primary">Save profile</button></div>
+          <p class="form-error" role="alert"></p>
+          <p class="subtle" id="upload-status" role="status"></p>
+        </form>
+      </section>
+      <div class="stack">${resumeSuggestions()}</div>
+    </div>`;
 }
+
 
 function showDialog(heading, body) {
   dialog.innerHTML = `<header class="dialog-head"><h2 id="dialog-title">${h(heading)}</h2>${action("Close", "close", "close", "close")}</header>${body}`;
@@ -358,6 +409,53 @@ function confirmRemove(ids, message) {
     <div class="actions">${action("Remove", "confirm-remove", "close", "primary", ids.join(","))}${action("Cancel", "close")}</div></div>`);
 }
 
+function readResume(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener("load", () => resolve({ name: file.name, data: reader.result.split(",")[1] }));
+    reader.addEventListener("error", reject);
+    reader.readAsDataURL(file);
+  });
+}
+
+async function saveProfile(form) {
+  const error = form.querySelector(".form-error");
+  error.textContent = "";
+  const resume = form.elements.resume.files[0];
+  const { removeResume, ...profile } = formValues(form);
+  let attachment = state.attachment;
+  let extractionMissed = false;
+  if (resume) {
+    if (resume.size === 0 || resume.size > 2_000_000 || !/\.(pdf|docx)$/i.test(resume.name)) {
+      error.textContent = "Choose a nonempty PDF or DOCX under 2 MB.";
+      return;
+    }
+    form.querySelector("#upload-status").textContent = "Extracting résumé text…";
+    try {
+      attachment = await readResume(resume);
+    } catch {
+      error.textContent = "The résumé could not be read. Try choosing it again.";
+      return;
+    }
+    try {
+      const { text } = await api("resume", {
+        headers: { "Content-Type": "application/octet-stream", "X-Resume-Type": /\.pdf$/i.test(resume.name) ? "pdf" : "docx" },
+        body: resume, signal: AbortSignal.timeout(15000),
+      });
+      if (text) profile.resumeText = text;
+      else extractionMissed = true;
+    } catch {
+      extractionMissed = true;
+    }
+  } else if (removeResume) attachment = null;
+  if ((extractionMissed || (removeResume && !resume)) && profile.resumeText === state.profile.resumeText) profile.resumeText = "";
+  if (profile.resumeText === state.profile.resumeText) profile.roleAnalysis = state.profile.roleAnalysis;
+  if (save({ profile, attachment })) {
+    roleStatus = "";
+    render();
+    notify(extractionMissed ? "Résumé attached. Text extraction was unavailable; you can paste the text manually." : "Profile saved. Your fit estimates are up to date.");
+  }
+}
 
 function saveJob(form) {
   const values = formValues(form);
@@ -427,6 +525,7 @@ document.addEventListener("input", event => {
 
 document.addEventListener("change", event => {
   const input = event.target;
+  if (input.name === "resume" && input.form?.id === "profile-form" && input.files.length) input.form.requestSubmit();
   if (input.id === "filter-stage") {
     stageFilter = input.value;
     document.querySelector("#tracker-rows").innerHTML = trackerRows();
