@@ -2,8 +2,9 @@ import {
   analyze, escapeHTML as h, findEmails, safeURL,
   sources, stageColors, stages,
 } from "./jobs.js";
-import { payLabel, workMode } from "./discovery.js";
+import { maxSearchRoles, payLabel, portals, roleTypes, searchRoles, workMode, workModes } from "./discovery.js";
 import { identifyRoles } from "./resume.js";
+import { readSearchCache, writeSearchCache } from "./search-cache.js";
 
 const app = document.querySelector("#app");
 const dialog = document.querySelector("#dialog");
@@ -49,14 +50,41 @@ const pageArt = { discover: "search", tracker: "briefcase", outreach: "envelope"
 const artwork = (name, className) => `<img class="${className}" src="./assets/${name}.webp" alt="" decoding="async">`;
 
 const pages = {
-  overview: ["Overview", "grid"],
+  overview: ["Overview", "grid"], discover: ["Find opportunities", "search"],
   tracker: ["Applications", "briefcase"],
   profile: ["My profile", "user"],
 };
 let page = pageFromHash();
-let tab = "saved";
+let tab = "recent";
 let search = "";
 let stageFilter = "";
+let liveJobs = [];
+let boardStatus = "";
+let boardQuery = { board: "", keywords: "" };
+let pendingBoardRequest;
+const preferenceKey = "shortlist-search-preferences-v1";
+const defaultSearch = { keywords: "", customRoles: [], includeRelated: true, place: "India", type: "Any", mode: "Any", days: 7, sources: portals.map(([name]) => name), includeUndated: false, minPay: "", payPeriod: "month", includeUnknownPay: false };
+let discovery = { ...defaultSearch };
+try {
+  const saved = JSON.parse(localStorage.getItem(preferenceKey));
+  if (saved) discovery = {
+    ...defaultSearch, ...saved, sources: Array.isArray(saved.sources) ? saved.sources : defaultSearch.sources,
+    customRoles: Array.isArray(saved.customRoles) ? searchRoles(saved.customRoles.join(",")) : [],
+  };
+} catch {
+  // The default search is usable when browser storage is unavailable.
+}
+let discoveryStatus = "";
+let discoveryRequest;
+let searchSnapshot;
+let previewSnapshot;
+let previewRequest;
+let previewStatus = "";
+let discoveryFeedTab = "search";
+const resultsChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("shortlist-results") : null;
+const previewCriteria = { publicOnly: true, place: "India", type: "Any", days: 7, sources: ["AICTE Internship Portal", "Unstop"] };
+const previewLifetime = 30 * 60 * 1000;
+const selectedResumeRoles = new Set();
 let roleStatus = "";
 
 function pageFromHash() {
@@ -149,12 +177,13 @@ function landing() {
         <div class="landing-copy">
           <div class="eyebrow">${icon("logo")} THE CAREER WORKSPACE</div>
           <h1>Make your <span>next move.</span></h1>
-          <p>Track your job applications from shortlist through interviews and offers.</p>
+          <p>Find roles that fit and keep your applications in one place.</p>
           <div class="landing-account" id="landing-account">${landingAccount()}</div>
         </div>
         ${artwork("briefcase", "landing-art")}
       </section>
       <section class="landing-features" aria-label="What you can do with Shortlist">
+        <article class="card art-search">${artwork("search", "landing-feature-art")}<div class="eyebrow">01 / DISCOVER</div><h2>Find work that fits.</h2><p>Search live job boards using your roles, pay, location, and work preferences.</p></article>
         <article class="card art-briefcase">${artwork("briefcase", "landing-feature-art")}<div class="eyebrow">02 / TRACK</div><h2>Keep tabs on every role.</h2><p>Save promising jobs and follow them from shortlist through interviews and offers.</p></article>
       </section>
     </main>
@@ -178,7 +207,7 @@ function render() {
         <button type="button" class="profile-button" data-page="profile" aria-label="My profile" title="My profile"${page === "profile" ? ' aria-current="page"' : ""}>${name ? h([...name][0].toUpperCase()) : icon("user")}</button>
       </div>
     </header>
-    <main class="content ${page === "overview" ? "overview-content" : ""}" id="main">${{ overview, tracker, profile }[page]()}</main>
+    <main class="content ${page === "overview" ? "overview-content" : ""}" id="main">${{ overview, discover, tracker, profile }[page]()}</main>
     <footer class="workspace-footer">${icon("lock")} Local workspace <span>Saved jobs and résumé stay in this browser.</span></footer>
   </div>`;
 }
@@ -202,30 +231,45 @@ function jobRow(job, index = 0, { status = false, listing = false, compact = fal
   </button>`;
 }
 
+function overviewFeed() {
+  if (searchSnapshot?.result.jobs.length) return searchSnapshot;
+  return previewSnapshot;
+}
+
 function overviewRows() {
+  if (tab === "recent") {
+    const jobs = overviewFeed()?.result.jobs || [];
+    return jobs.slice(0, 5).map((job, index) => jobRow(job, index, { listing: true, compact: true })).join("")
+      || `<div class="shortlist-empty" role="status"><span class="tile">${icon("search")}</span><h3>${previewRequest ? "Finding recent listings…" : "See what’s hiring"}</h3><p>${h(previewStatus || "Search live job boards to start exploring opportunities.")}</p>${textAction("Browse listings", "discover")}</div>`;
+  }
   const jobs = state.jobs.filter(job => tab === "saved" || job.source === tab);
   if (tab === "saved") jobs.sort((a, b) => matchFor(b).score - matchFor(a).score);
   return jobs.slice(0, 5).map((job, index) => jobRow(job, index, { compact: true })).join("")
-    || `<div class="shortlist-empty"><span class="tile">${icon("briefcase")}</span><h3>No saved opportunities yet</h3><p>Add a role to start building your shortlist.</p>${textAction("Add a role", "add")}</div>`;
+    || `<div class="shortlist-empty"><span class="tile">${icon("briefcase")}</span><h3>No saved opportunities yet</h3><p>Review and save a role to add it to your shortlist.</p>${textAction("Browse listings", "discover")}</div>`;
 }
 
 function overviewPanel() {
   const choices = [
+    ["recent", overviewFeed() === searchSnapshot && searchSnapshot ? "Latest search" : "Recent listings"],
     ["saved", "Saved roles"],
     ...[...new Set(state.jobs.map(job => job.source))].map(source => [source, source]),
   ];
-  return `<div class="section-top"><div><div class="eyebrow">SAVED</div><h2>Opportunities</h2></div>${textAction("View all", "tracker")}</div>
+  return `<div class="section-top"><div><div class="eyebrow">RECENT AND SAVED</div><h2>Opportunities</h2></div>${textAction("View all", tab === "recent" ? "go-to-feed" : "tracker")}</div>
     <div class="tabs" aria-label="Opportunity list">${choices.map(([id, label]) =>
       `<button type="button" data-action="tab" data-id="${h(id)}" aria-pressed="${tab === id}">${h(label)}</button>`).join("")}</div>
     <div id="overview-rows" role="region" aria-label="Opportunity results" tabindex="0">${overviewRows()}</div>`;
 }
 
 function overviewStats() {
-  const high = state.jobs.filter(job => job.stage === "Saved" && matchFor(job).score >= 75).length;
+  const feed = overviewFeed();
+  const discovered = feed?.result.jobs || [];
+  const matches = new Map([...discovered, ...state.jobs.filter(job => job.stage === "Saved")].map(job => [job.url || job.id, job]));
+  const high = [...matches.values()].filter(job => matchFor(job).score >= 75).length;
   const inProgress = state.jobs.filter(job => ["Applied", "Interviewing", "Offer"].includes(job.stage)).length;
-  return `${stat("Saved roles", state.jobs.length, "In your application tracker", "briefcase", "peach")}
+  return `${stat("Discovered", feed ? discovered.length : "—", feed === searchSnapshot && feed ? "In your latest search" : "From recent public listings", "briefcase", "peach")}
     ${stat("Strong matches", high, "Fit score of 75 or higher", "target", "mint")}
-    ${stat("In progress", inProgress, "Applied through offer", "chart", "gold")}`;
+    ${stat("In progress", inProgress, "Applied through offer", "chart", "gold")}
+    ${stat("Saved roles", state.jobs.length, "In your application tracker", "briefcase", "")}`;
 }
 
 function overview() {
@@ -237,8 +281,8 @@ function overview() {
         <div class="hero-copy">
           <div class="eyebrow">${icon("logo")} YOUR CAREER WORKSPACE</div>
           <h1>${state.profile.name ? `Welcome back, ${h(state.profile.name)}.` : "Make your next move."}</h1>
-          <p>Track job applications and compare listings with your preferences.</p>
-          <div class="actions">${action("Add job", "add", "plus", "primary")}${action("Edit profile", "profile", "")}</div>
+          <p>Find roles that fit and track your applications.</p>
+          <div class="actions">${action("Find opportunities", "discover", "arrow", "primary")}${!state.attachment ? action("Add résumé", "profile", "") : ""}</div>
         </div>
         ${artwork("briefcase", "hero-art")}
       </section>
@@ -250,12 +294,140 @@ function overview() {
       <div class="pipeline-grid">${stages.map((stage, index) => `<div class="pipeline-line" style="--stage:${stageColors[index]};--portion:${total ? 100 * counts[index] / total : 0}%"><div class="pipeline-label"><strong>${counts[index]}</strong><span>${stage === "Interviewing" ? "Interview" : stage}</span></div><div class="track" aria-hidden="true"></div></div>`).join("")}</div>
       <p class="subtle">${total ? "Share of saved opportunities at each stage." : "Save a role to start tracking its progress."}</p>
     </section>
+    <section class="card feature-card art-search">
+      ${artwork("search", "feature-art")}
+      <div class="eyebrow">DISCOVER</div><h2>Find your fit</h2><p>Search recent roles using your preferences.</p>${textAction("Search roles", "discover")}
+    </section>
   </div>`;
 }
 
 function dateLabel(value) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "" : new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeZone: "Asia/Kolkata" }).format(date);
+}
+
+function discoveryRoleFilters() {
+  const roleOptions = searchRoles([...discovery.customRoles, state.profile.roles, ...roleSuggestions().roles.map(role => role.title)].join(","));
+  const custom = new Set(discovery.customRoles.map(role => role.toLowerCase()));
+  const roleSelection = new Set(searchRoles(discovery.keywords).map(role => role.toLowerCase()));
+  return roleOptions.map(role => `<span class="role-filter-item">
+    <button type="button" class="pill" data-action="toggle-search-role" data-id="${h(role)}" aria-pressed="${roleSelection.has(role.toLowerCase())}">${h(role)}</button>
+    ${custom.has(role.toLowerCase()) ? `<button type="button" class="pill role-remove" data-action="remove-custom-role" data-id="${h(role)}" aria-label="Remove ${h(role)} from saved roles">${icon("close")}</button>` : ""}
+  </span>`).join("");
+}
+
+function discover() {
+  return `${title("DISCOVERY", "Find opportunities", "Search recent listings across Indian job boards, public portals, and company career sites.")}
+    <div class="discovery-workspace">
+    <section class="card discovery-card" aria-labelledby="discovery-filters-title">
+      <div class="section-top"><div><div class="eyebrow">YOUR PREFERENCES</div><h2 id="discovery-filters-title">Search filters</h2></div></div>
+      <form class="form-stack" id="discovery-form">
+        <div class="role-entry">
+          <label class="field">Roles to search <span class="subtle">Type up to ${maxSearchRoles} roles, separated by commas. Save them to reuse later or search right away.</span><input name="keywords" maxlength="800" placeholder="e.g. Frontend Developer, Data Analyst" value="${h(discovery.keywords)}"></label>
+          ${action("Save roles", "save-custom-roles", "plus")}
+        </div>
+        <div class="role-filters" id="discovery-roles" aria-label="Saved and suggested roles">${discoveryRoleFilters()}</div>
+        <label class="checkbox-label related-toggle"><input type="checkbox" name="includeRelated"${discovery.includeRelated ? " checked" : ""}> <span><strong>Find similar roles with AI</strong><small class="muted">Uses a saved Groq or Gemini key to find related job titles. Your original roles and filters still apply.</small></span></label>
+        <div class="discovery-fields">
+          <label class="field">Location<input name="place" maxlength="80" placeholder="India, Bengaluru or Remote" value="${h(discovery.place)}"></label>
+          <label class="field">Opportunity type<select name="type">${options(roleTypes, discovery.type)}</select></label>
+          <label class="field">Work arrangement<select name="mode">${options(workModes, discovery.mode)}</select></label>
+          <label class="field">Posted within<select name="days">${[[1, "24 hours"], [7, "7 days"], [31, "31 days"]].map(([days, label]) => `<option value="${days}"${discovery.days === days ? " selected" : ""}>${label}</option>`).join("")}</select></label>
+        </div>
+        <div class="pay-filters">
+          <label class="field">Minimum pay (₹)<input name="minPay" type="number" min="0" max="100000000" step="1" placeholder="Any pay" value="${h(discovery.minPay)}"></label>
+          <label class="field">Pay period<select name="payPeriod"><option value="month">Per month</option><option value="year"${discovery.payPeriod === "year" ? " selected" : ""}>Per year</option></select></label>
+          <label class="checkbox-label"><input type="checkbox" name="includeUnknownPay"${discovery.includeUnknownPay ? " checked" : ""}> Include listings with no comparable pay</label>
+        </div>
+        <p class="subtle">For a pay range, the advertised minimum must meet your target.</p>
+        <details class="source-picker"><summary>Job boards and sources</summary>
+          <div class="source-options">${portals.map(([label]) =>
+            `<label><input name="sources" value="${h(label)}" type="checkbox"${discovery.sources.includes(label) ? " checked" : ""}> ${h(label)}</label>`).join("")}</div>
+        </details>
+        <label class="checkbox-label"><input type="checkbox" name="includeUndated"${discovery.includeUndated ? " checked" : ""}> Include listings without a verified posting date</label>
+        <div class="actions"><button class="button primary" type="submit"${discoveryRequest ? " disabled" : ""}>${icon("search")} Search live listings</button></div>
+        <p class="subtle">Search preferences are saved on this browser. LinkedIn, Internshala, Unstop, MyInternships.in, AICTE, and built-in company feeds can be searched without a key.</p>
+      </form>
+    </section>
+    <section class="card discovery-results-card" aria-labelledby="discovery-results-title">
+      <div class="section-top"><div><div class="eyebrow">LIVE JOB BOARDS</div><h2 id="discovery-results-title">Search results</h2></div></div>
+      <div id="discovery-results">${discoveryResults()}</div>
+    </section>
+    </div>
+    <div class="two-cols">
+      <section class="card">
+        <div class="section-top"><div><h2>Search a specific company</h2><p>Read a public Greenhouse board directly, without an API key.</p></div></div>
+        <form class="form-stack" id="board-form">
+          <div class="form-grid">
+            <label class="field">Board name or URL<input name="board" required maxlength="160" placeholder="e.g. stripe" value="${h(boardQuery.board)}"></label>
+            <label class="field">Title keywords<input name="keywords" maxlength="100" placeholder="e.g. intern" value="${h(boardQuery.keywords)}"></label>
+          </div>
+          <div><button class="button primary" type="submit">${icon("search")} Search board</button></div>
+        </form>
+        <div id="board-results">${boardResults()}</div>
+      </section>
+      <section class="card form-stack"><div><h2>Open official job boards</h2><p class="subtle">Some listings require login or aren’t indexed. You can open the board directly and save a listing here.</p></div>
+        <div class="source-options">${portals.filter(([, , path]) => path).map(([label, host, path]) =>
+          `<a href="https://${host}${path}" target="_blank" rel="noopener noreferrer">${h(label)} ${icon("external")}</a>`).join("")}</div>
+        ${action("Paste a listing", "add", "plus")}
+      </section>
+    </div>`;
+}
+
+function discoverFeed() {
+  return discoveryFeedTab === "preview" && previewSnapshot ? previewSnapshot : searchSnapshot || previewSnapshot;
+}
+
+function discoveryResults() {
+  const snapshot = discoverFeed();
+  const status = discoveryStatus || (!searchSnapshot ? previewStatus : "");
+  const progress = status ? `<p class="subtle search-status" role="status">${h(status)}</p>` : "";
+  if (!snapshot) return progress || `
+    <div class="discovery-empty">
+      ${artwork("search", "discovery-empty-art")}
+      <h3>Find roles worth a closer look</h3>
+      <p>Enter the roles you want, choose your filters, then search current listings.</p>
+    </div>`;
+  const { jobs, warnings, undated, belowPay, unknownPay, relatedRoles, suggestions, coverage } = snapshot.result;
+  const isPreview = snapshot === previewSnapshot;
+  const { criteria, storedAt } = snapshot;
+  const subtitle = isPreview ? `Public listings checked ${dateLabel(storedAt)} · Run a search to apply your preferences.`
+    : `Latest search · ${dateLabel(storedAt)}${criteria.keywords ? ` · ${criteria.keywords}` : ""}`;
+  return `<div class="form-stack result-block">
+    ${progress}
+    ${searchSnapshot && previewSnapshot?.result.jobs.length ? `<div class="tabs" aria-label="Search result set">
+      <button type="button" data-action="discovery-feed" data-id="search" aria-pressed="${!isPreview}">Latest search</button>
+      <button type="button" data-action="discovery-feed" data-id="preview" aria-pressed="${isPreview}">Recent listings</button>
+    </div>` : ""}
+    <h3>${jobs.length} ${jobs.length === 1 ? "listing" : "listings"} found</h3>
+    <p class="subtle">${h(subtitle)}</p>
+    ${relatedRoles?.length ? `<div class="related-roles"><strong class="subtle">Also searched</strong>${relatedRoles.map(role => `<span class="chip fit">${h(role.title)}</span>`).join("")}</div>` : ""}
+    ${warnings.map(message => `<p class="subtle">${h(message)}</p>`).join("")}
+    ${coverage?.length ? `<details class="source-picker"><summary>Search coverage by portal</summary><div class="source-options coverage-list">${coverage.map(source =>
+      `<div><strong>${h(source.name)}</strong><small class="muted">${h(source.status)} · ${source.found} matched</small></div>`).join("")}</div></details>` : ""}
+    ${undated && !criteria.includeUndated ? `<p class="subtle">${undated} without a verified posting date ${undated === 1 ? "was" : "were"} hidden.</p>` : ""}
+    ${belowPay || unknownPay ? `<p class="subtle">${[belowPay && `${belowPay} below your minimum pay`, unknownPay && `${unknownPay} without comparable pay`].filter(Boolean).join(" · ")} hidden.</p>` : ""}
+    ${jobs.length ? `<div>${jobs.map(job => {
+      const saved = state.jobs.some(item => item.url === job.url);
+      return `<div class="search-result">
+        <div class="job-name"><strong>${h(job.title)}</strong><small>${h([job.company, job.location, job.source].filter(Boolean).join(" · "))}</small>
+        <small class="result-pay">${h([job.mode, payLabel(job.pay) || "Pay not listed"].filter(Boolean).join(" · "))}</small>
+        ${job.relatedRole ? `<small class="related-match">Similar to ${h(job.relatedRole.forRole)}</small>` : ""}
+        <small>${job.postedAt ? `Posted ${h(dateLabel(job.postedAt))}` : `Posting date unverified${job.indexedAt ? ` · Page date ${h(dateLabel(job.indexedAt))}` : ""}`}</small></div>
+        ${external("Open", job.url)} ${saved ? '<span class="chip fit">Saved</span>' : action("Review", "review-discovery", "plus", "", job.url)}
+      </div>`;
+    }).join("")}</div>` : '<p class="subtle">Try broader roles, a longer posting window, or a lower pay minimum.</p>'}
+    ${suggestions ? `<iframe class="search-suggestions" title="Google Search suggestions" referrerpolicy="no-referrer" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc="${h(suggestions)}"></iframe>` : ""}
+  </div>`;
+}
+
+function boardResults() {
+  if (!boardStatus && !liveJobs.length) return "";
+  return `<p class="subtle empty" role="status">${h(boardStatus)}</p>${liveJobs.map((job, index) => {
+    const saved = state.jobs.some(item => item.url === job.url);
+    return `<div class="search-result"><div class="job-name"><strong>${h(job.title)}</strong><small>${h(job.company)} · ${h(job.location || "Location not listed")} · ${job.postedAt ? h(dateLabel(job.postedAt)) : "Posting date unavailable"}</small></div>
+       ${saved ? '<span class="chip fit">Saved</span>' : action("Review", "import", "plus", "", index)}</div>`;
+  }).join("")}`;
 }
 
 function trackerRows() {
@@ -280,12 +452,13 @@ function tracker() {
 function resumeSuggestions() {
   const { skills, roles } = roleSuggestions();
   return `<section class="card form-stack">
-    <div><h2>Roles from your résumé</h2><p class="subtle">Suggestions are based on skills in your profile and extracted résumé text.</p></div>
+    <div><h2>Roles from your résumé</h2><p class="subtle">Select one or more roles to search together. Skill gaps are suggestions; check each posting’s eligibility requirements.</p></div>
     ${skills.length ? `<p class="subtle"><strong>Detected skills:</strong> ${h(skills.join(", "))}</p>` : ""}
     ${roles.map(role => `<div class="role-suggestion">
-      <div class="section-top"><div><strong>${h(role.title)}</strong><p>${h(role.matched.join(", "))}</p></div><span class="chip ${role.kind === "Stretch" ? "neutral" : "fit"}">${h(role.kind)}</span></div>
+      <div class="section-top"><div><label class="resume-role"><input type="checkbox" data-resume-role="${h(role.title)}"${selectedResumeRoles.has(role.title) ? " checked" : ""}><strong>${h(role.title)}</strong></label><p>${h(role.matched.join(", "))}</p></div><span class="chip ${role.kind === "Stretch" ? "neutral" : "fit"}">${h(role.kind)}</span></div>
       ${role.gaps.length ? `<p class="subtle"><strong>Build next:</strong> ${h(role.gaps.join(", "))}</p>` : ""}
     </div>`).join("") || `<p class="subtle">${state.profile.resumeText ? "No strong role suggestions from the local skill matcher." : "Upload and save your résumé to get suggestions here."}</p>`}
+    ${roles.length ? `<div>${action("Search selected roles", "roles-search", "search", "primary")}</div>` : ""}
   </section>`;
 }
 
@@ -293,7 +466,7 @@ function profile() {
   const p = state.profile;
   return `${title("PREFERENCES", "My profile", "Set the signals Shortlist uses to rank roles.")}
     <div class="two-cols">
-      <section class="card"><div class="section-top"><div><h2>Your résumé</h2><p>Upload it to automatically extract text and suggest roles.</p></div></div>
+      <section class="card"><div class="section-top"><div><h2>Your résumé</h2><p>Upload it to automatically extract text and suggest roles. You can add preferences below if you want to narrow the search.</p></div></div>
         <form id="profile-form" class="form-stack">
           <div class="form-grid">
             <label class="field">Upload résumé<input type="file" name="resume" accept=".pdf,.docx"><span class="subtle">PDF or DOCX, up to 2 MB. Choosing a file saves it automatically.</span></label>
@@ -479,11 +652,191 @@ function saveJob(form) {
   }
 }
 
+function greenhouseDescription(html) {
+  const template = document.createElement("template");
+  if (!/<[a-z]/i.test(html) && /&lt;/i.test(html)) {
+    template.innerHTML = html;
+    html = template.content.textContent;
+  }
+  template.innerHTML = html.replace(/<br\s*\/?>|<\/(?:p|li|h[1-6]|div)>/gi, "\n");
+  template.content.querySelectorAll("script,style").forEach(node => node.remove());
+  return template.content.textContent.trim();
+}
+
+function refreshBoard() {
+  const container = document.querySelector("#board-results");
+  if (container) container.innerHTML = boardResults();
+}
+
+async function loadBoard(form) {
+  boardQuery = formValues(form);
+  pendingBoardRequest?.abort();
+  const controller = new AbortController();
+  pendingBoardRequest = controller;
+  liveJobs = [];
+  let token = boardQuery.board;
+  if (safeURL(token)) {
+    const url = new URL(token);
+    const host = url.hostname;
+    const segments = url.pathname.split("/").filter(Boolean);
+    token = ["job-boards.greenhouse.io", "boards.greenhouse.io", "job-boards.eu.greenhouse.io"].includes(host) ? segments[0] : "";
+  }
+  if (!/^[a-z0-9_-]+$/i.test(token || "")) {
+    boardStatus = "Enter a Greenhouse board name or its public board URL.";
+    refreshBoard();
+    return;
+  }
+  boardStatus = "Loading public listings…";
+  refreshBoard();
+  try {
+    const response = await fetch(`https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(token)}/jobs?content=true`, {
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
+    });
+    if (response.status === 404) throw new Error("Board not found");
+    if (!response.ok) throw new Error("Board unavailable");
+    const data = await response.json();
+    if (controller.signal.aborted) return;
+    const terms = boardQuery.keywords.toLowerCase().split(/\s+/).filter(Boolean);
+    const results = data.jobs.filter(job => terms.every(term => job.title.toLowerCase().includes(term)));
+    liveJobs = results.slice(0, 20).map(job => ({
+      title: job.title, company: job.company_name || token, location: job.location?.name,
+      source: "Company career sites", url: safeURL(job.absolute_url), description: greenhouseDescription(job.content || ""), postedAt: job.first_published || "",
+    }));
+    boardStatus = results.length
+      ? `${results.length} matching ${results.length === 1 ? "listing" : "listings"}${results.length > 20 ? " · showing the first 20" : ""}`
+      : "No matching listings. Try a shorter keyword or leave the field blank.";
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    boardStatus = error.message === "Board not found" ? "Board not found. Check the public board name." : "Couldn’t load this board. Try again or paste the listing instead.";
+  }
+  refreshBoard();
+}
+
+function searchPreferences(form) {
+  const fields = new FormData(form);
+  return {
+    ...formValues(form), keywords: fields.get("keywords"), days: Number(fields.get("days")), customRoles: discovery.customRoles,
+    includeRelated: fields.has("includeRelated"),
+    sources: fields.getAll("sources"), includeUndated: fields.has("includeUndated"), includeUnknownPay: fields.has("includeUnknownPay"),
+  };
+}
+
+function saveSearchPreferences(preferences) {
+  discovery = preferences;
+  try {
+    localStorage.setItem(preferenceKey, JSON.stringify(preferences));
+  } catch {
+    // Preferences remain available for the current tab.
+  }
+}
+
+function refreshSearchViews() {
+  const searchButton = document.querySelector("#discovery-form button[type=submit]");
+  if (searchButton) searchButton.disabled = Boolean(discoveryRequest);
+  const results = document.querySelector("#discovery-results");
+  if (results) results.innerHTML = discoveryResults();
+  const panel = document.querySelector("#overview-opportunities");
+  if (panel) panel.innerHTML = overviewPanel();
+  const stats = document.querySelector("#overview-stats");
+  if (stats) stats.innerHTML = overviewStats();
+}
+
+async function restoreSearches() {
+  try {
+    const { search, preview } = await readSearchCache();
+    let changed = false;
+    if (!discoveryRequest && search && (!searchSnapshot || search.startedAt > searchSnapshot.startedAt)) {
+      searchSnapshot = search;
+      changed = true;
+    }
+    if (preview && (!previewSnapshot || preview.startedAt > previewSnapshot.startedAt)) {
+      previewSnapshot = preview;
+      previewStatus = "";
+      changed = true;
+    }
+    if (changed) refreshSearchViews();
+  } catch {
+    // Live results are still available for the current tab.
+  }
+}
+
+async function rememberSearch(kind, snapshot) {
+  try {
+    if (await writeSearchCache(kind, snapshot)) resultsChannel?.postMessage(kind);
+  } catch {
+    if (kind === "search") notify("This browser could not keep your latest results after a reload.");
+  }
+}
+
+async function loadRecentListings(force = false) {
+  await initialSearchRestore;
+  if (previewRequest || searchSnapshot?.result.jobs.length ||
+      (!force && previewSnapshot && Date.now() - previewSnapshot.storedAt < previewLifetime)) return;
+  const startedAt = Date.now();
+  previewStatus = "Loading recent listings from public boards…";
+  previewRequest = postJSON("discover", previewCriteria);
+  refreshSearchViews();
+  try {
+    const result = await previewRequest;
+    const firstBySource = previewCriteria.sources.map(source => result.jobs.find(job => job.source === source)).filter(Boolean);
+    const jobs = [...firstBySource, ...result.jobs.filter(job => !firstBySource.includes(job))].slice(0, 16);
+    previewSnapshot = { criteria: previewCriteria, startedAt, storedAt: Date.now(), result: { ...result, jobs } };
+    previewStatus = result.jobs.length ? "" : "No fresh public listings in this feed. Try a search with your own filters.";
+    if (result.jobs.length) await rememberSearch("preview", previewSnapshot);
+  } catch (error) {
+    previewStatus = error.message;
+  } finally {
+    previewRequest = null;
+    refreshSearchViews();
+  }
+}
+
+async function runDiscovery(form) {
+  if (discoveryRequest) return;
+  if (form) {
+    const criteria = searchPreferences(form);
+    const roles = searchRoles(criteria.keywords);
+    if (roles.length > maxSearchRoles) {
+      notify(`Choose up to ${maxSearchRoles} roles per search.`);
+      return;
+    }
+    saveSearchPreferences({ ...criteria, keywords: roles.join(", ") });
+  }
+  discoveryStatus = discovery.includeRelated && searchRoles(discovery.keywords).length
+    ? "Looking for similar roles and checking live listings. This can take a minute."
+    : "Searching live sources and checking posting dates. This can take a minute.";
+  if (searchSnapshot) discoveryStatus += " Your previous results stay visible.";
+  const startedAt = Date.now();
+  const criteria = { ...discovery };
+  discoveryFeedTab = "search";
+  discoveryRequest = new AbortController();
+  refreshSearchViews();
+  try {
+    const result = await api("discover", {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(criteria),
+      signal: AbortSignal.any([discoveryRequest.signal, AbortSignal.timeout(150000)]),
+    });
+    searchSnapshot = { criteria, result, startedAt, storedAt: Date.now() };
+    discoveryStatus = "";
+    tab = "recent";
+    refreshSearchViews();
+    await rememberSearch("search", searchSnapshot);
+    if (!result.jobs.length && page === "overview") loadRecentListings();
+  } catch (error) {
+    discoveryStatus = error.message;
+  } finally {
+    discoveryRequest = null;
+    refreshSearchViews();
+  }
+}
+
 
 window.addEventListener("hashchange", () => {
   page = pageFromHash();
   if (dialog.open) dialog.close();
   render();
+  if (page === "overview" || (page === "discover" && !searchSnapshot)) loadRecentListings();
   window.scrollTo(0, 0);
 });
 
@@ -496,7 +849,7 @@ document.addEventListener("click", event => {
   }
   const { action: name, id } = button.dataset;
   const job = state.jobs.find(item => item.id === id);
-  if (["tracker", "profile"].includes(name)) route(name);
+  if (["discover", "tracker", "profile"].includes(name)) route(name);
   if (name === "close") dialog.close();
   if (name === "add") jobForm();
   if (name === "tab") {
@@ -505,18 +858,89 @@ document.addEventListener("click", event => {
     panel.innerHTML = overviewPanel();
     [...panel.querySelectorAll("[data-action=tab]")].find(item => item.dataset.id === id)?.focus();
   }
+  if (name === "go-to-feed") {
+    discoveryFeedTab = overviewFeed() === previewSnapshot ? "preview" : "search";
+    route("discover");
+  }
+  if (name === "discovery-feed") {
+    discoveryFeedTab = id;
+    refreshSearchViews();
+    document.querySelector(`#discovery-results [aria-pressed="true"]`)?.focus();
+  }
   if (name === "job" && job) showJob(job);
   if (name === "edit" && job) jobForm(job);
   if (name === "remove" && job) confirmRemove([id], "This removes the saved listing.");
   if (name === "confirm-remove") removeJobs(id.split(","));
+  if (name === "import" && liveJobs[id]) jobForm(liveJobs[id]);
+  if (name === "review-discovery" || name === "review-overview") {
+    const feed = name === "review-overview" ? overviewFeed() : discoverFeed();
+    const listing = feed?.result.jobs.find(item => item.url === id);
+    const saved = state.jobs.find(item => item.url === id);
+    if (saved) showJob(saved);
+    else if (listing) jobForm(listing);
+  }
   if (name === "extract") {
     document.querySelector("#contact-matches").innerHTML = contactOptions(button.form.elements.description.value);
   }
   if (name === "use-email") button.form.elements.email.value = id;
+  if (name === "toggle-search-role") {
+    const input = button.form.elements.keywords;
+    const roles = searchRoles(input.value);
+    const remaining = roles.filter(role => role.toLowerCase() !== id.toLowerCase());
+    if (remaining.length === roles.length) {
+      if (roles.length >= maxSearchRoles) {
+        notify(`Choose up to ${maxSearchRoles} roles per search.`);
+        return;
+      }
+      remaining.push(id);
+    }
+    input.value = remaining.join(", ");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  if (name === "save-custom-roles") {
+    const criteria = searchPreferences(button.form);
+    const roles = searchRoles(criteria.keywords);
+    if (!roles.length || roles.length > maxSearchRoles) {
+      notify(`Enter 1–${maxSearchRoles} roles to save.`);
+      return;
+    }
+    const customRoles = searchRoles([...criteria.customRoles, ...roles].join(","));
+    if (customRoles.length > 24) {
+      notify("You can save up to 24 custom roles. Remove one to add more.");
+      return;
+    }
+    saveSearchPreferences({ ...criteria, customRoles });
+    document.querySelector("#discovery-roles").innerHTML = discoveryRoleFilters();
+    notify("Roles saved for future searches.");
+  }
+  if (name === "remove-custom-role") {
+    const form = button.form;
+    const criteria = searchPreferences(form);
+    saveSearchPreferences({ ...criteria, customRoles: criteria.customRoles.filter(role => role.toLowerCase() !== id.toLowerCase()) });
+    document.querySelector("#discovery-roles").innerHTML = discoveryRoleFilters();
+    form.elements.keywords.focus();
+  }
+  if (name === "roles-search" && !discoveryRequest) {
+    const roles = roleSuggestions().roles.map(role => role.title).filter(role => selectedResumeRoles.has(role));
+    if (!roles.length) {
+      notify("Select at least one role to search.");
+      return;
+    }
+    saveSearchPreferences({ ...discovery, keywords: roles.join(", "), place: state.profile.location.split(",")[0].trim() || discovery.place });
+    route("discover");
+    runDiscovery();
+  }
   if (name === "open-workspace") route("overview");
 });
 
 document.addEventListener("input", event => {
+  if (event.target.form?.id === "discovery-form") saveSearchPreferences(searchPreferences(event.target.form));
+  if (event.target.name === "keywords" && event.target.form?.id === "discovery-form") {
+    const roles = new Set(searchRoles(event.target.value).map(role => role.toLowerCase()));
+    event.target.form.querySelectorAll("[data-action=toggle-search-role]").forEach(button => {
+      button.setAttribute("aria-pressed", String(roles.has(button.dataset.id.toLowerCase())));
+    });
+  }
   if (event.target.id === "search-jobs") {
     search = event.target.value;
     document.querySelector("#tracker-rows").innerHTML = trackerRows();
@@ -525,6 +949,10 @@ document.addEventListener("input", event => {
 
 document.addEventListener("change", event => {
   const input = event.target;
+  if (input.dataset.resumeRole) {
+    if (input.checked) selectedResumeRoles.add(input.dataset.resumeRole);
+    else selectedResumeRoles.delete(input.dataset.resumeRole);
+  }
   if (input.name === "resume" && input.form?.id === "profile-form" && input.files.length) input.form.requestSubmit();
   if (input.id === "filter-stage") {
     stageFilter = input.value;
@@ -544,6 +972,8 @@ document.addEventListener("change", event => {
 document.addEventListener("submit", async event => {
   const form = event.target;
   event.preventDefault();
+  if (form.id === "discovery-form") await runDiscovery(form);
+  if (form.id === "board-form") await loadBoard(form);
   if (form.id === "profile-form") {
     const submit = form.querySelector("button[type=submit],button:not([type])");
     submit.disabled = true;
@@ -557,3 +987,9 @@ document.addEventListener("submit", async event => {
 });
 
 render();
+const initialSearchRestore = restoreSearches();
+if (page === "overview" || page === "discover") loadRecentListings();
+resultsChannel?.addEventListener("message", restoreSearches);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) restoreSearches();
+});
