@@ -48,3 +48,44 @@ export function analyze(job, profile) {
 export function findEmails(text) {
   return [...new Set((text.match(/[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+/gi) || []).map(email => email.toLowerCase()))];
 }
+
+export function makeDraft(job, profile, attachment) {
+  const match = analyze(job, profile);
+  const lines = [`I'm reaching out about the ${job.title} opening at ${job.company}.`];
+  if (match.evidence) lines.push(match.evidence);
+  else if (match.matched.length) lines.push(`My background includes ${new Intl.ListFormat("en").format(match.matched)}, which stood out to me in the posting.`);
+  else lines.push("[Add a project or experience that connects to this role.]");
+  lines.push("I'd welcome the chance to discuss how I could contribute to your team.");
+  if (attachment) lines.push("I've attached my résumé for context.");
+  return {
+    subject: `${job.title} at ${job.company}${profile.name ? ` — ${profile.name}` : ""}`,
+    body: `Hi ${job.contactName || `${job.company} hiring team`},\n\n${lines.join("\n\n")}\n\nBest,\n${profile.name || "[Your name]"}`,
+    email: job.email || "",
+  };
+}
+
+function encodeUTF8(value) {
+  return btoa(Array.from(new TextEncoder().encode(value), byte => String.fromCharCode(byte)).join(""));
+}
+
+export function makeMessage(draft, attachment, sending = false) {
+  const clean = text => text.replace(/[\r\n]/g, "");
+  const wrap = text => text.match(/.{1,76}/g)?.join("\r\n") || "";
+  const body = [
+    "Content-Type: text/plain; charset=UTF-8",
+    "Content-Transfer-Encoding: base64", "",
+    wrap(encodeUTF8(draft.body)),
+  ];
+  const headers = [`To: ${clean(draft.email)}`, `Subject: =?UTF-8?B?${encodeUTF8(clean(draft.subject))}?=`, "MIME-Version: 1.0"];
+  if (!sending) headers.push("X-Unsent: 1");
+  if (!attachment) return [...headers, ...body].join("\r\n");
+  const boundary = `shortlist-${crypto.randomUUID()}`;
+  const filename = attachment.name.replace(/[^a-z0-9 ._-]/gi, "_");
+  return [
+    ...headers, `Content-Type: multipart/mixed; boundary="${boundary}"`, "",
+    `--${boundary}`, ...body,
+    `--${boundary}`, "Content-Type: application/octet-stream",
+    "Content-Transfer-Encoding: base64", `Content-Disposition: attachment; filename="${filename}"`, "",
+    wrap(attachment.data), `--${boundary}--`, "",
+  ].join("\r\n");
+}

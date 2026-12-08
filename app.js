@@ -1,5 +1,5 @@
 import {
-  analyze, escapeHTML as h, findEmails, safeURL,
+  analyze, escapeHTML as h, findEmails, makeDraft, makeMessage, safeURL,
   sources, stageColors, stages,
 } from "./jobs.js";
 import { maxSearchRoles, payLabel, portals, roleTypes, searchRoles, workMode, workModes } from "./discovery.js";
@@ -51,7 +51,7 @@ const artwork = (name, className) => `<img class="${className}" src="./assets/${
 
 const pages = {
   overview: ["Overview", "grid"], discover: ["Find opportunities", "search"],
-  tracker: ["Applications", "briefcase"],
+  tracker: ["Applications", "briefcase"], outreach: ["Outreach", "mail"],
   profile: ["My profile", "user"],
 };
 let page = pageFromHash();
@@ -62,6 +62,7 @@ let liveJobs = [];
 let boardStatus = "";
 let boardQuery = { board: "", keywords: "" };
 let pendingBoardRequest;
+let credentials = {};
 const preferenceKey = "shortlist-search-preferences-v1";
 const defaultSearch = { keywords: "", customRoles: [], includeRelated: true, place: "India", type: "Any", mode: "Any", days: 7, sources: portals.map(([name]) => name), includeUndated: false, minPay: "", payPeriod: "month", includeUnknownPay: false };
 let discovery = { ...defaultSearch };
@@ -177,7 +178,7 @@ function landing() {
         <div class="landing-copy">
           <div class="eyebrow">${icon("logo")} THE CAREER WORKSPACE</div>
           <h1>Make your <span>next move.</span></h1>
-          <p>Find roles that fit and keep your applications in one place.</p>
+          <p>Find roles that fit, keep your applications in one place, and prepare thoughtful outreach.</p>
           <div class="landing-account" id="landing-account">${landingAccount()}</div>
         </div>
         ${artwork("briefcase", "landing-art")}
@@ -185,9 +186,10 @@ function landing() {
       <section class="landing-features" aria-label="What you can do with Shortlist">
         <article class="card art-search">${artwork("search", "landing-feature-art")}<div class="eyebrow">01 / DISCOVER</div><h2>Find work that fits.</h2><p>Search live job boards using your roles, pay, location, and work preferences.</p></article>
         <article class="card art-briefcase">${artwork("briefcase", "landing-feature-art")}<div class="eyebrow">02 / TRACK</div><h2>Keep tabs on every role.</h2><p>Save promising jobs and follow them from shortlist through interviews and offers.</p></article>
+        <article class="card art-envelope">${artwork("envelope", "landing-feature-art")}<div class="eyebrow">03 / REACH OUT</div><h2>Make contact.</h2><p>Prepare and export tailored emails with your résumé attached.</p></article>
       </section>
     </main>
-    <footer class="workspace-footer">${icon("lock")} Local workspace <span>Your job applications stay in this browser.</span></footer>
+    <footer class="workspace-footer">${icon("lock")} Local workspace <span>Your jobs and drafts stay in this browser.</span></footer>
   </div>`;
 }
 
@@ -207,8 +209,8 @@ function render() {
         <button type="button" class="profile-button" data-page="profile" aria-label="My profile" title="My profile"${page === "profile" ? ' aria-current="page"' : ""}>${name ? h([...name][0].toUpperCase()) : icon("user")}</button>
       </div>
     </header>
-    <main class="content ${page === "overview" ? "overview-content" : ""}" id="main">${{ overview, discover, tracker, profile }[page]()}</main>
-    <footer class="workspace-footer">${icon("lock")} Local workspace <span>Saved jobs and résumé stay in this browser.</span></footer>
+    <main class="content ${page === "overview" ? "overview-content" : ""}" id="main">${{ overview, discover, tracker, outreach, profile }[page]()}</main>
+    <footer class="workspace-footer">${icon("lock")} Local workspace <span>Saved jobs, résumé and drafts stay in this browser.</span></footer>
   </div>`;
 }
 
@@ -269,7 +271,7 @@ function overviewStats() {
   return `${stat("Discovered", feed ? discovered.length : "—", feed === searchSnapshot && feed ? "In your latest search" : "From recent public listings", "briefcase", "peach")}
     ${stat("Strong matches", high, "Fit score of 75 or higher", "target", "mint")}
     ${stat("In progress", inProgress, "Applied through offer", "chart", "gold")}
-    ${stat("Saved roles", state.jobs.length, "In your application tracker", "briefcase", "")}`;
+    ${stat("Email drafts", Object.keys(state.drafts).length, "Ready for your review", "mail", "")}`;
 }
 
 function overview() {
@@ -281,7 +283,7 @@ function overview() {
         <div class="hero-copy">
           <div class="eyebrow">${icon("logo")} YOUR CAREER WORKSPACE</div>
           <h1>${state.profile.name ? `Welcome back, ${h(state.profile.name)}.` : "Make your next move."}</h1>
-          <p>Find roles that fit and track your applications.</p>
+          <p>Find roles that fit, track your applications, and make your first message count.</p>
           <div class="actions">${action("Find opportunities", "discover", "arrow", "primary")}${!state.attachment ? action("Add résumé", "profile", "") : ""}</div>
         </div>
         ${artwork("briefcase", "hero-art")}
@@ -297,6 +299,10 @@ function overview() {
     <section class="card feature-card art-search">
       ${artwork("search", "feature-art")}
       <div class="eyebrow">DISCOVER</div><h2>Find your fit</h2><p>Search recent roles using your preferences.</p>${textAction("Search roles", "discover")}
+    </section>
+    <section class="card feature-card art-envelope">
+      ${artwork("envelope", "feature-art")}
+      <div class="eyebrow">OUTREACH</div><h2>Make contact</h2><p>Review tailored emails before you send.</p>${textAction("Open outreach", "outreach")}
     </section>
   </div>`;
 }
@@ -345,7 +351,7 @@ function discover() {
             `<label><input name="sources" value="${h(label)}" type="checkbox"${discovery.sources.includes(label) ? " checked" : ""}> ${h(label)}</label>`).join("")}</div>
         </details>
         <label class="checkbox-label"><input type="checkbox" name="includeUndated"${discovery.includeUndated ? " checked" : ""}> Include listings without a verified posting date</label>
-        <div class="actions"><button class="button primary" type="submit"${discoveryRequest ? " disabled" : ""}>${icon("search")} Search live listings</button></div>
+        <div class="actions"><button class="button primary" type="submit"${discoveryRequest ? " disabled" : ""}>${icon("search")} Search live listings</button>${textAction("Manage API keys", "profile")}</div>
         <p class="subtle">Search preferences are saved on this browser. LinkedIn, Internshala, Unstop, MyInternships.in, AICTE, and built-in company feeds can be searched without a key.</p>
       </form>
     </section>
@@ -440,11 +446,24 @@ function trackerRows() {
 
 function tracker() {
   return `${title("PIPELINE", "Applications", "Track opportunities from your first look through interviews and offers.")}
-    <section class="card"><div class="section-top"><div><h2>Your opportunities</h2><p>Select a role to view its fit or update its status.</p></div></div>
+    <section class="card"><div class="section-top"><div><h2>Your opportunities</h2><p>Select a role to view its fit, update its status, or draft outreach.</p></div></div>
       <div class="filter-row">
         <input id="search-jobs" type="search" aria-label="Search opportunities" placeholder="Search roles, companies, or sources" value="${h(search)}">
         <select id="filter-stage" aria-label="Filter by stage"><option value="">All stages</option>${options(stages, stageFilter)}</select>
       </div><div id="tracker-rows">${trackerRows()}</div>
+    </section>`;
+}
+
+function outreach() {
+  const jobs = state.jobs.filter(job => Object.hasOwn(state.drafts, job.id) || (job.outreach && job.outreach !== "Not contacted"));
+  return `${title("MESSAGES", "Outreach", "Prepare and review tailored emails for saved roles.")}
+    <section class="card"><div class="section-top"><div><h2>Saved drafts</h2><p>Open a draft to edit or export it.</p></div></div>
+      ${jobs.map(job => {
+        const draft = state.drafts[job.id];
+        return `<div class="search-result">
+          <div class="job-name"><strong>${h(draft?.subject || `${job.title} at ${job.company}`)}</strong><small>${h(draft?.email || job.email || "No recipient")} · ${h(job.outreach || "Not contacted")}</small></div>${action(draft ? "Edit draft" : "View role", draft ? "draft" : "job", "mail", "", job.id)}</div>`;
+      }).join("")
+        || `<p class="empty">No drafts yet.</p>`}
     </section>`;
 }
 
@@ -457,21 +476,30 @@ function resumeSuggestions() {
     ${roles.map(role => `<div class="role-suggestion">
       <div class="section-top"><div><label class="resume-role"><input type="checkbox" data-resume-role="${h(role.title)}"${selectedResumeRoles.has(role.title) ? " checked" : ""}><strong>${h(role.title)}</strong></label><p>${h(role.matched.join(", "))}</p></div><span class="chip ${role.kind === "Stretch" ? "neutral" : "fit"}">${h(role.kind)}</span></div>
       ${role.gaps.length ? `<p class="subtle"><strong>Build next:</strong> ${h(role.gaps.join(", "))}</p>` : ""}
-    </div>`).join("") || `<p class="subtle">${state.profile.resumeText ? "No strong role suggestions from the local skill matcher." : "Upload and save your résumé to get suggestions here."}</p>`}
+    </div>`).join("") || `<p class="subtle">${state.profile.resumeText ? "No strong role suggestions from the local skill matcher. Try AI analysis for broader coverage." : "Upload and save your résumé to get suggestions here."}</p>`}
     ${roles.length ? `<div>${action("Search selected roles", "roles-search", "search", "primary")}</div>` : ""}
+    ${state.profile.resumeText ? `<form id="resume-analysis-form" class="actions">
+      <label class="field">AI provider<select name="provider">${options(["groq", "gemini"], credentials.gemini?.configured && !credentials.groq?.configured ? "gemini" : "groq")}</select></label>
+      <button class="button" type="submit">${icon("logo")} Refine with AI</button></form><p class="subtle">AI analysis sends the extracted résumé text to the selected provider.</p>` : ""}
+    <p class="subtle" id="role-status" role="status">${h(roleStatus)}</p>
   </section>`;
 }
 
 function profile() {
   const p = state.profile;
-  return `${title("PREFERENCES", "My profile", "Set the signals Shortlist uses to rank roles.")}
+  return `${title("PREFERENCES", "My profile", "Set the signals Shortlist uses to rank roles and personalize your emails.")}
     <div class="two-cols">
       <section class="card"><div class="section-top"><div><h2>Your résumé</h2><p>Upload it to automatically extract text and suggest roles. You can add preferences below if you want to narrow the search.</p></div></div>
         <form id="profile-form" class="form-stack">
           <div class="form-grid">
+            <label class="field">Automatic role analysis<select name="analysisMode">
+              <option value="local">Local skill matching</option>
+              <option value="groq"${p.analysisMode === "groq" ? " selected" : ""}>Groq</option>
+              <option value="gemini"${p.analysisMode === "gemini" ? " selected" : ""}>Gemini</option>
+            </select></label>
             <label class="field">Upload résumé<input type="file" name="resume" accept=".pdf,.docx"><span class="subtle">PDF or DOCX, up to 2 MB. Choosing a file saves it automatically.</span></label>
           </div>
-          <p class="subtle">${state.attachment ? `Saved file: ${h(state.attachment.name)}` : "No résumé attached yet."}</p>
+          <p class="subtle">${state.attachment ? `Saved file: ${h(state.attachment.name)}` : "No résumé attached yet."} Choosing Groq or Gemini sends the extracted text to that provider.</p>
           <label class="field">Extracted résumé text<textarea name="resumeText" rows="5" maxlength="16000" placeholder="Text appears here after upload. You can edit or paste it.">${h(p.resumeText)}</textarea></label>
           ${state.attachment ? '<label><input type="checkbox" name="removeResume"> Remove saved résumé and extracted text</label>' : ""}
           <details class="source-picker"><summary>Optional career preferences</summary>
@@ -480,7 +508,7 @@ function profile() {
             <label class="field">Target roles<input name="roles" maxlength="240" placeholder="Design Intern, Frontend Intern" value="${h(p.roles)}"></label>
             <label class="field">Preferred locations<input name="location" maxlength="240" placeholder="Remote, Bengaluru" value="${h(p.location)}"></label>
             <label class="field">Skills<input name="skills" maxlength="500" placeholder="React, Figma, SQL" value="${h(p.skills)}"></label>
-            <label class="field wide">Résumé highlights <span class="subtle">Add one accurate project or achievement per line to compare with job descriptions.</span><textarea name="evidence" rows="5" maxlength="5000" placeholder="I built a React dashboard for a student club.">${h(p.evidence)}</textarea></label>
+            <label class="field wide">Résumé highlights <span class="subtle">Add one accurate project or achievement per line for your drafts.</span><textarea name="evidence" rows="5" maxlength="5000" placeholder="I built a React dashboard for a student club.">${h(p.evidence)}</textarea></label>
           </div>
           </details>
           <div class="actions"><button class="button primary">Save profile</button></div>
@@ -488,10 +516,37 @@ function profile() {
           <p class="subtle" id="upload-status" role="status"></p>
         </form>
       </section>
-      <div class="stack">${resumeSuggestions()}</div>
+      <div class="stack">${resumeSuggestions()}<section class="card form-stack"><div><h2>API connections</h2><p class="subtle">Keys are saved on this Mac and survive reloads and server restarts. When you generate an email, the selected provider receives the listing and your profile text.</p></div>
+        <div id="key-settings">${keySettings()}</div>
+      </section></div>
     </div>`;
 }
 
+function keySettings() {
+  return `<form id="keys-form" class="form-stack" autocomplete="off">
+    ${[["groq", "Groq", "Email drafts and résumé analysis"], ["gemini", "Gemini", "Drafts, résumé analysis, and indexed job search"], ["brave", "Brave Search (optional)", "Dedicated web index for job boards"]].map(([id, label, hint]) => {
+      const key = credentials[id] || {};
+      return `<label class="field">${label} <span class="subtle" data-key-status="${id}">${hint} · ${key.saved ? "Saved on this Mac" : key.configured ? "Configured by the server" : "No key saved"}</span><input type="password" name="${id}Key" maxlength="300" placeholder="${key.configured ? "Enter a replacement key" : "Paste an API key"}" autocomplete="off" spellcheck="false"></label>`;
+    }).join("")}
+    <div class="actions"><button class="button primary">Save API keys</button>${action("Clear saved keys", "clear-keys", "")}</div>
+  </form>`;
+}
+
+function displayKeyStatus() {
+  const container = document.querySelector("#key-settings");
+  if (container && ![...container.querySelectorAll("input")].some(input => input.value)) container.innerHTML = keySettings();
+}
+
+async function updateKeys(values) {
+  try {
+    credentials = await postJSON("keys/save", values);
+    const container = document.querySelector("#key-settings");
+    if (container) container.innerHTML = keySettings();
+    notify(values.clear ? "Saved API keys cleared." : "API keys saved on this Mac.");
+  } catch (error) {
+    notify(error.message);
+  }
+}
 
 function showDialog(heading, body) {
   dialog.innerHTML = `<header class="dialog-head"><h2 id="dialog-title">${h(heading)}</h2>${action("Close", "close", "close", "close")}</header>${body}`;
@@ -543,8 +598,10 @@ function showJob(job) {
     <p class="subtle">Recruiting contact: ${h([job.contactName, job.email].filter(Boolean).join(" · ") || "None confirmed. Use the official application link if available.")}</p>
     <div class="form-grid">
       <label class="field">Application stage<select data-stage="${h(job.id)}">${options(stages, job.stage)}</select></label>
+      <label class="field">Recruiter outreach<select data-outreach="${h(job.id)}">${options(outreachStages, job.outreach || "Not contacted")}</select></label>
     </div>
     <div class="actions">
+      ${action(state.drafts[job.id] ? "Edit draft" : "Draft outreach", "draft", "mail", "primary", job.id)}
       ${safeURL(job.url) ? external("Open listing", safeURL(job.url)) : ""}
       ${action("Edit details", "edit", "", "", job.id)}
       ${action("Remove", "remove", "", "", job.id)}
@@ -552,6 +609,25 @@ function showJob(job) {
   </div>`);
 }
 
+function showDraft(job) {
+  const attachment = state.attachment;
+  const draft = state.drafts[job.id] || makeDraft(job, activeProfile(), attachment);
+  showDialog("Outreach draft", `<form id="draft-form" data-id="${h(job.id)}" class="form-stack">
+    <p class="subtle">${h(job.company)} · ${h(job.title)}</p>
+    <div class="actions">
+      <label class="field">Draft provider<select name="provider"><option value="groq">Groq</option><option value="gemini"${!credentials.groq?.configured && credentials.gemini?.configured ? " selected" : ""}>Gemini</option></select></label>
+      ${action("Generate with AI", "generate", "logo", "primary")}
+    </div>
+    <p class="subtle" id="draft-status" role="status"></p>
+    <label class="field">To<input name="email" type="email" maxlength="254" value="${h(draft.email)}" placeholder="Confirmed recruiter email"></label>
+    <label class="field">Subject<input name="subject" required maxlength="250" value="${h(draft.subject)}"></label>
+    <label class="field">Message<textarea name="body" required rows="10" maxlength="12000">${h(draft.body)}</textarea></label>
+    <p class="subtle">${attachment ? `Résumé on email export: ${h(attachment.name)}. Add it manually if you open Gmail.` : "No résumé will be attached."}</p>
+    <div class="actions"><button class="button primary">Save draft</button>
+      ${action("Download .eml", "download", "mail")}${action("Open Gmail", "gmail", "external")}
+    </div>
+  </form>`);
+}
 
 function route(next) {
   if (next !== page) location.hash = next === "landing" ? "" : next;
@@ -627,6 +703,9 @@ async function saveProfile(form) {
     roleStatus = "";
     render();
     notify(extractionMissed ? "Résumé attached. Text extraction was unavailable; you can paste the text manually." : "Profile saved. Your fit estimates are up to date.");
+    if (resume && !extractionMissed && ["groq", "gemini"].includes(profile.analysisMode)) {
+      await analyzeWithAI(profile.analysisMode, profile.resumeText);
+    }
   }
 }
 
@@ -831,6 +910,93 @@ async function runDiscovery(form) {
   }
 }
 
+function requestDraft(provider, job) {
+  return postJSON("draft", {
+    provider, job, profile: activeProfile(),
+    attachment: Boolean(state.attachment),
+  });
+}
+
+async function generateDraft(button) {
+  const form = button.form;
+  const job = state.jobs.find(item => item.id === form.dataset.id);
+  const status = form.querySelector("#draft-status");
+  const provider = form.elements.provider.value;
+  const subject = form.elements.subject.value;
+  const message = form.elements.body.value;
+  status.textContent = `Generating with ${provider === "groq" ? "Groq" : "Gemini"}…`;
+  button.disabled = true;
+  try {
+    const result = await requestDraft(provider, job);
+    if (!dialog.open || !form.isConnected) return;
+    if (form.elements.subject.value !== subject || form.elements.body.value !== message) {
+      status.textContent = "Your edits were kept. Generate again to replace the draft.";
+      return;
+    }
+    form.elements.subject.value = result.subject;
+    form.elements.body.value = result.body;
+    status.textContent = "Draft generated. Review the details before saving or sending.";
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function refineRoles(form) {
+  const button = form.querySelector("button");
+  button.disabled = true;
+  try {
+    await analyzeWithAI(form.elements.provider.value, state.profile.resumeText);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function analyzeWithAI(provider, resumeText) {
+  roleStatus = "Reading your résumé and checking adjacent roles…";
+  const status = document.querySelector("#role-status");
+  if (status) status.textContent = roleStatus;
+  try {
+    const result = await postJSON("resume-roles", { provider, resumeText });
+    if (state.profile.resumeText !== resumeText) return;
+    if (!result.roles.length) {
+      roleStatus = "No usable AI suggestions returned. Your local suggestions are still available.";
+    } else if (save({ profile: { ...state.profile, roleAnalysis: result } })) {
+      roleStatus = "AI suggestions are ready to review.";
+      if (page === "profile") render();
+    }
+  } catch (error) {
+    roleStatus = error.message;
+  } finally {
+    const current = document.querySelector("#role-status");
+    if (current) current.textContent = roleStatus;
+  }
+}
+
+
+function exportDraft(channel) {
+  const form = document.querySelector("#draft-form");
+  const to = form.elements.email;
+  to.required = true;
+  const valid = form.reportValidity();
+  to.required = false;
+  if (!valid) return;
+  const draft = formValues(form);
+  if (channel === "gmail") {
+    window.open(`https://mail.google.com/mail/?${new URLSearchParams({
+      view: "cm", fs: "1", to: draft.email, su: draft.subject, body: draft.body,
+    })}`, "_blank", "noopener,noreferrer");
+    return;
+  }
+  const message = makeMessage(draft, state.attachment);
+  const url = URL.createObjectURL(new Blob([message], { type: "message/rfc822" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "shortlist-outreach.eml";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
 
 window.addEventListener("hashchange", () => {
   page = pageFromHash();
@@ -849,7 +1015,7 @@ document.addEventListener("click", event => {
   }
   const { action: name, id } = button.dataset;
   const job = state.jobs.find(item => item.id === id);
-  if (["discover", "tracker", "profile"].includes(name)) route(name);
+  if (["discover", "tracker", "outreach", "profile"].includes(name)) route(name);
   if (name === "close") dialog.close();
   if (name === "add") jobForm();
   if (name === "tab") {
@@ -869,7 +1035,8 @@ document.addEventListener("click", event => {
   }
   if (name === "job" && job) showJob(job);
   if (name === "edit" && job) jobForm(job);
-  if (name === "remove" && job) confirmRemove([id], "This removes the saved listing.");
+  if (name === "draft" && job) showDraft(job);
+  if (name === "remove" && job) confirmRemove([id], "This removes the listing and its saved draft.");
   if (name === "confirm-remove") removeJobs(id.split(","));
   if (name === "import" && liveJobs[id]) jobForm(liveJobs[id]);
   if (name === "review-discovery" || name === "review-overview") {
@@ -883,6 +1050,7 @@ document.addEventListener("click", event => {
     document.querySelector("#contact-matches").innerHTML = contactOptions(button.form.elements.description.value);
   }
   if (name === "use-email") button.form.elements.email.value = id;
+  if (name === "generate") generateDraft(button);
   if (name === "toggle-search-role") {
     const input = button.form.elements.keywords;
     const roles = searchRoles(input.value);
@@ -931,6 +1099,10 @@ document.addEventListener("click", event => {
     runDiscovery();
   }
   if (name === "open-workspace") route("overview");
+  if (name === "clear-keys") {
+    updateKeys({ clear: true });
+  }
+  if (name === "download" || name === "gmail") exportDraft(name);
 });
 
 document.addEventListener("input", event => {
@@ -974,6 +1146,10 @@ document.addEventListener("submit", async event => {
   event.preventDefault();
   if (form.id === "discovery-form") await runDiscovery(form);
   if (form.id === "board-form") await loadBoard(form);
+  if (form.id === "resume-analysis-form") await refineRoles(form);
+  if (form.id === "keys-form") {
+    await updateKeys(formValues(form));
+  }
   if (form.id === "profile-form") {
     const submit = form.querySelector("button[type=submit],button:not([type])");
     submit.disabled = true;
@@ -984,6 +1160,13 @@ document.addEventListener("submit", async event => {
     }
   }
   if (form.id === "job-form") saveJob(form);
+  if (form.id === "draft-form") {
+    if (save({ drafts: { ...state.drafts, [form.dataset.id]: formValues(form) } })) {
+      dialog.close();
+      render();
+      notify("Outreach draft saved.");
+    }
+  }
 });
 
 render();
@@ -992,4 +1175,10 @@ if (page === "overview" || page === "discover") loadRecentListings();
 resultsChannel?.addEventListener("message", restoreSearches);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) restoreSearches();
+});
+postJSON("keys/status", {}).then(status => {
+  credentials = status;
+  displayKeyStatus();
+}).catch(error => {
+  if (page === "profile") notify(error.message);
 });
