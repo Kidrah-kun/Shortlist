@@ -26,3 +26,9 @@ Search public job boards and company listings from Discover. Results can be filt
 Add Groq, Gemini, or Brave Search keys in My profile. Groq and Gemini can refine résumé suggestions and generate outreach drafts. Gemini and Brave can extend job search coverage. You can also set `GROQ_API_KEY`, `GEMINI_API_KEY`, and `BRAVE_API_KEY` in the server environment.
 
 Outreach drafts can be saved locally or exported as `.eml` files. AI requests send the relevant résumé or listing and profile data to the selected provider.
+
+## Send through Gmail
+
+To send directly from Shortlist, enable the Gmail API in Google Cloud and create a Web application OAuth client with `http://localhost:8080/oauth/gmail/callback` as an authorized redirect URI. Add your account as a test user if your OAuth app is in testing. Enter the client credentials when connecting Gmail, or set `GMAIL_CLIENT_ID` and `GMAIL_CLIENT_SECRET` before starting Shortlist. Use the same hostname and port in both the browser and the redirect URI.
+
+Prepare a batch in Outreach, review the recipients and messages, and confirm sending. OAuth data, the send ledger, and saved API keys are stored locally under `~/.shortlist`.

@@ -85,8 +85,16 @@ let discoveryFeedTab = "search";
 const resultsChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("shortlist-results") : null;
 const previewCriteria = { publicOnly: true, place: "India", type: "Any", days: 7, sources: ["AICTE Internship Portal", "Unstop"] };
 const previewLifetime = 30 * 60 * 1000;
+const prepareJobs = new Set();
+const sendJobs = new Set();
 const selectedResumeRoles = new Set();
+let sendLimit = 5;
+let batchProvider = "groq";
+let gmail = { connected: false, configured: false, sending: false };
+let batchStatus = "";
+let batchWorking = false;
 let roleStatus = "";
+const mailChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("shortlist-gmail") : null;
 
 function pageFromHash() {
   const hash = location.hash.slice(1);
@@ -163,8 +171,17 @@ const title = (kicker, heading, description) => `
   </header>`;
 const options = (values, selected) => values.map(value => `<option${value === selected ? " selected" : ""}>${h(value)}</option>`).join("");
 
+const googleMark = `<svg viewBox="0 0 48 48" width="17" height="17" aria-hidden="true"><path fill="#4285F4" d="M43.6 24.5c0-1.4-.1-2.8-.4-4.1H24v7.8h11a9.4 9.4 0 0 1-4.1 6.2v5.1h6.6c3.9-3.6 6.1-8.8 6.1-15z"/><path fill="#34A853" d="M24 44c5.5 0 10.1-1.8 13.5-4.9l-6.6-5.1a12.4 12.4 0 0 1-18.5-6.5H5.6v5.3A20 20 0 0 0 24 44z"/><path fill="#FBBC05" d="M12.4 27.5a12 12 0 0 1 0-7v-5.3H5.6a20 20 0 0 0 0 17.6z"/><path fill="#EA4335" d="M24 11.9c3 0 5.6 1 7.7 3l5.8-5.8A19.3 19.3 0 0 0 24 4 20 20 0 0 0 5.6 15.2l6.8 5.3A12.1 12.1 0 0 1 24 11.9z"/></svg>`;
+
+function googleButton() {
+  return `<button type="button" class="button google-button" data-action="sign-in-google">${googleMark} Continue with Google</button>`;
+}
+
 function landingAccount() {
-  return action("Open workspace", "open-workspace", "arrow", "primary");
+  return gmail.connected
+    ? `${action("Open workspace", "open-workspace", "arrow", "primary")}<p class="subtle signed-in">Signed in as ${h(gmail.email)} ${textAction("Sign out", "disconnect-gmail")}</p>`
+    : `<div class="actions">${googleButton()}${action("Explore without signing in", "open-workspace", "arrow")}</div>
+      <p class="subtle">Connect Gmail when you’re ready to send outreach.</p>`;
 }
 
 function landing() {
@@ -178,7 +195,7 @@ function landing() {
         <div class="landing-copy">
           <div class="eyebrow">${icon("logo")} THE CAREER WORKSPACE</div>
           <h1>Make your <span>next move.</span></h1>
-          <p>Find roles that fit, keep your applications in one place, and prepare thoughtful outreach.</p>
+          <p>Find roles that fit, keep your applications in one place, and send thoughtful outreach from your own Gmail account.</p>
           <div class="landing-account" id="landing-account">${landingAccount()}</div>
         </div>
         ${artwork("briefcase", "landing-art")}
@@ -186,7 +203,7 @@ function landing() {
       <section class="landing-features" aria-label="What you can do with Shortlist">
         <article class="card art-search">${artwork("search", "landing-feature-art")}<div class="eyebrow">01 / DISCOVER</div><h2>Find work that fits.</h2><p>Search live job boards using your roles, pay, location, and work preferences.</p></article>
         <article class="card art-briefcase">${artwork("briefcase", "landing-feature-art")}<div class="eyebrow">02 / TRACK</div><h2>Keep tabs on every role.</h2><p>Save promising jobs and follow them from shortlist through interviews and offers.</p></article>
-        <article class="card art-envelope">${artwork("envelope", "landing-feature-art")}<div class="eyebrow">03 / REACH OUT</div><h2>Make contact.</h2><p>Prepare and export tailored emails with your résumé attached.</p></article>
+        <article class="card art-envelope">${artwork("envelope", "landing-feature-art")}<div class="eyebrow">03 / REACH OUT</div><h2>Send from your Gmail.</h2><p>Prepare tailored drafts with your résumé attached and approve them before sending.</p></article>
       </section>
     </main>
     <footer class="workspace-footer">${icon("lock")} Local workspace <span>Your jobs and drafts stay in this browser.</span></footer>
@@ -206,7 +223,7 @@ function render() {
         `<button type="button" data-page="${id}" aria-label="${label}" title="${label}"${page === id ? ' aria-current="page"' : ""}>${icon(glyph)}<span>${id === "discover" ? "Discover" : label}</span></button>`).join("")}</nav>
       <div class="top-actions">
         ${action("Add job", "add", "plus", "top-add")}
-        <button type="button" class="profile-button" data-page="profile" aria-label="My profile" title="My profile"${page === "profile" ? ' aria-current="page"' : ""}>${name ? h([...name][0].toUpperCase()) : icon("user")}</button>
+        <button type="button" class="profile-button" data-page="profile" aria-label="My profile" title="${h(gmail.email || "My profile")}"${page === "profile" ? ' aria-current="page"' : ""}>${name ? h([...name][0].toUpperCase()) : icon("user")}</button>
       </div>
     </header>
     <main class="content ${page === "overview" ? "overview-content" : ""}" id="main">${{ overview, discover, tracker, outreach, profile }[page]()}</main>
@@ -456,17 +473,56 @@ function tracker() {
 
 function outreach() {
   const jobs = state.jobs.filter(job => Object.hasOwn(state.drafts, job.id) || (job.outreach && job.outreach !== "Not contacted"));
-  return `${title("MESSAGES", "Outreach", "Prepare and review tailored emails for saved roles.")}
-    <section class="card"><div class="section-top"><div><h2>Saved drafts</h2><p>Open a draft to edit or export it.</p></div></div>
+  const pending = state.jobs.filter(job => job.email && job.description && !Object.hasOwn(state.drafts, job.id) && !["Sent", "Replied"].includes(job.outreach));
+  return `${title("MESSAGES", "Outreach", "Prepare tailored emails, review them together, and send the approved batch through Gmail.")}
+    <div class="two-cols">
+    <div class="stack">
+    <section class="card form-stack"><div><h2>Prepare a batch</h2><p class="subtle">Choose saved listings with a confirmed recruiting address and job description.</p></div>
+      ${pending.length ? `<form id="prepare-form" class="form-stack">
+        <div class="form-grid">
+          <label class="field">Draft provider<select name="provider">${options(["groq", "gemini"], batchProvider)}</select></label>
+          <label class="field">Maximum drafts<input name="limit" type="number" min="1" max="25" step="1" value="${sendLimit}" required></label>
+        </div>
+        <div class="batch-list">${pending.map(job => `<label class="batch-item"><input type="checkbox" name="jobs" value="${h(job.id)}"${prepareJobs.has(job.id) ? " checked" : ""}>
+          <span><strong>${h(job.title)} · ${h(job.company)}</strong><small class="muted">${h(job.email)}</small></span></label>`).join("")}</div>
+        <div><button class="button primary"${batchWorking ? " disabled" : ""}>${icon("logo")} Generate drafts</button></div>
+      </form>` : `<p class="subtle">No listings are waiting for drafts. Save a job and confirm its recruiter address to include it here.</p>${textAction("View applications", "tracker")}`}
+      <p class="subtle" id="batch-status" role="status">${h(batchStatus)}</p>
+    </section>
+    <section class="card"><div class="section-top"><div><h2>Review and send</h2><p>Choose finished drafts to review. Sending a batch requires your confirmation.</p></div></div>
       ${jobs.map(job => {
         const draft = state.drafts[job.id];
-        return `<div class="search-result">
-          <div class="job-name"><strong>${h(draft?.subject || `${job.title} at ${job.company}`)}</strong><small>${h(draft?.email || job.email || "No recipient")} · ${h(job.outreach || "Not contacted")}</small></div>${action(draft ? "Edit draft" : "View role", draft ? "draft" : "job", "mail", "", job.id)}</div>`;
+        const sendable = draft?.email && !["Sent", "Replied"].includes(job.outreach) && !["sent", "unconfirmed"].includes(job.mailStatus);
+        return `<div class="search-result">${sendable ? `<input type="checkbox" data-send="${h(job.id)}" aria-label="Select ${h(job.title)} at ${h(job.company)}"${sendJobs.has(job.id) ? " checked" : ""}>` : ""}
+          <div class="job-name"><strong>${h(draft?.subject || `${job.title} at ${job.company}`)}</strong><small>${h(draft?.email || job.email || "No recipient")} · ${h(job.mailStatus === "unconfirmed" ? "Check Gmail Sent" : job.outreach || "Not contacted")}</small>${job.mailDetail && job.mailStatus !== "sent" ? `<small>${h(job.mailDetail)}</small>` : ""}</div>${action(draft ? "Edit draft" : "View role", draft ? "draft" : "job", "mail", "", job.id)}</div>`;
       }).join("")
         || `<p class="empty">No drafts yet.</p>`}
-    </section>`;
+      <form id="review-batch-form" class="actions batch-footer">
+        <label class="field">Send at most<input type="number" name="limit" min="1" max="25" step="1" value="${sendLimit}" required></label>
+        <button class="button primary" type="submit"${batchWorking || gmail.sending ? " disabled" : ""}>${icon("mail")} Review selected emails</button>
+      </form>
+    </section>
+    </div>
+    <section class="card form-stack" id="gmail-account-panel">${gmailAccountPanel()}</section>
+    </div>`;
 }
 
+function gmailAccountPanel() {
+  return `<div><h2>Gmail account</h2><p class="subtle">${gmail.connected ? `Signed in as ${h(gmail.email)}.` : "Use the same Google sign-in as the landing page to send outreach from your Gmail."}</p></div>
+    <div class="actions">${gmail.connected ? action("Sign out", "disconnect-gmail", "") : googleButton()}</div>
+    <p class="subtle">${gmail.connected ? "Gmail authorization stays on this Mac across restarts. Sending still requires approval." : "Sign-in grants sending permission. Shortlist doesn’t request access to read your inbox."}</p>`;
+}
+
+function gmailSetup() {
+  showDialog("Set up Google sign-in", `<form id="gmail-form" class="form-stack" autocomplete="off">
+    <p class="subtle">For this local app, enable the Gmail API in <a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud</a>, add yourself as a test user if needed, and create a Web application OAuth client. Add this authorized redirect URI:</p>
+    <code class="callback-uri">${h(`${location.origin}/oauth/gmail/callback`)}</code>
+    <label class="field">OAuth client ID<input name="clientId" required autocomplete="off" spellcheck="false" maxlength="250"></label>
+    <label class="field">OAuth client secret<input name="clientSecret" required type="password" autocomplete="off" maxlength="300"></label>
+    <div><button class="button google-button" type="submit">${googleMark} Continue with Google</button></div>
+    <p class="form-error" role="alert"></p>
+  </form>`);
+}
 
 function resumeSuggestions() {
   const { skills, roles } = roleSuggestions();
@@ -974,6 +1030,163 @@ async function analyzeWithAI(provider, resumeText) {
   }
 }
 
+function applyMailResults(results) {
+  if (!results?.length) return;
+  const byId = new Map(results.map(item => [item.id, item]));
+  const jobs = state.jobs.map(job => {
+    const record = byId.get(job.id);
+    if (!record) return job;
+    if (["sent", "unconfirmed"].includes(record.status)) sendJobs.delete(job.id);
+    return {
+      ...job, mailStatus: record.status, mailDetail: record.detail,
+      outreach: record.status === "sent" && job.outreach !== "Replied" ? "Sent" : job.outreach,
+    };
+  });
+  if (jobs.some((job, index) => job.mailStatus !== state.jobs[index].mailStatus || job.mailDetail !== state.jobs[index].mailDetail || job.outreach !== state.jobs[index].outreach)) save({ jobs });
+}
+
+async function refreshGmail() {
+  try {
+    gmail = await postJSON("gmail/status", {});
+    updateGmailUI();
+    if (page === "outreach") {
+      const ids = state.jobs.filter(job => state.drafts[job.id]).map(job => job.id);
+      if (ids.length) {
+        applyMailResults((await postJSON("gmail/results", { ids })).results);
+        if (page === "outreach" && !dialog.open) render();
+      }
+    }
+  } catch (error) {
+    if (page === "outreach") notify(error.message);
+  }
+}
+
+function updateGmailUI() {
+  const landingControls = document.querySelector("#landing-account");
+  if (landingControls) landingControls.innerHTML = landingAccount();
+  const accountPanel = document.querySelector("#gmail-account-panel");
+  if (accountPanel) accountPanel.innerHTML = gmailAccountPanel();
+  const profile = document.querySelector(".profile-button");
+  if (profile) profile.title = gmail.email || "My profile";
+}
+
+async function connectGmail(button, form) {
+  const popup = window.open("about:blank", "_blank", "popup,width=520,height=720");
+  if (popup) {
+    popup.sessionStorage.setItem("shortlist-gmail-popup", "1");
+    popup.opener = null;
+  }
+  const error = form?.querySelector(".form-error");
+  button.disabled = true;
+  if (error) error.textContent = "";
+  try {
+    const returnTo = page === "outreach" ? "outreach" : "overview";
+    const { url } = await postJSON("gmail/start", { ...(form ? formValues(form) : {}), returnTo });
+    if (popup && !popup.closed) popup.location.replace(url);
+    else location.assign(url);
+  } catch (failure) {
+    popup?.close();
+    if (error) error.textContent = failure.message;
+    else notify(failure.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function prepareBatch(form) {
+  if (batchWorking) return;
+  const data = new FormData(form);
+  const limit = Number(data.get("limit"));
+  batchProvider = data.get("provider");
+  const queue = data.getAll("jobs").map(id => state.jobs.find(job => job.id === id))
+    .filter(job => job?.email && job.description && !state.drafts[job.id]);
+  if (!queue.length || queue.length > limit) {
+    notify("Select at least one opportunity and stay within the draft limit.");
+    return;
+  }
+  batchWorking = true;
+  let completed = 0;
+  batchStatus = `Preparing ${queue.length} drafts…`;
+  render();
+  try {
+    for (const job of queue) {
+      const draft = await requestDraft(batchProvider, job);
+      if (!state.jobs.some(item => item.id === job.id) || state.drafts[job.id]) continue;
+      if (!save({ drafts: { ...state.drafts, [job.id]: { ...draft, email: job.email } } })) throw new Error("Couldn’t save the draft.");
+      prepareJobs.delete(job.id);
+      sendJobs.add(job.id);
+      completed++;
+      const status = document.querySelector("#batch-status");
+      if (status) status.textContent = `Prepared ${completed} of ${queue.length} drafts…`;
+    }
+    batchStatus = `${completed} ${completed === 1 ? "draft" : "drafts"} ready to review.`;
+  } catch (error) {
+    batchStatus = `${completed} saved. ${error.message}`;
+  } finally {
+    batchWorking = false;
+    if (page === "outreach") render();
+  }
+}
+
+function reviewBatch(form) {
+  const limit = Number(new FormData(form).get("limit"));
+  const jobs = state.jobs.filter(job => sendJobs.has(job.id) && state.drafts[job.id]?.email &&
+    !["Sent", "Replied"].includes(job.outreach) && !["sent", "unconfirmed"].includes(job.mailStatus));
+  if (!jobs.length || jobs.length > limit) {
+    notify("Select at least one email and stay within the send limit.");
+    return;
+  }
+  if (new Set(jobs.map(job => state.drafts[job.id].email.toLowerCase())).size !== jobs.length) {
+    notify("Select only one message per recruiter email in this batch.");
+    return;
+  }
+  if (jobs.some(job => /\[(?:Your name|Add a project)[^\]]*\]/i.test(state.drafts[job.id].body))) {
+    notify("Replace the placeholders in your drafts before sending.");
+    return;
+  }
+  sendLimit = limit;
+  showDialog(`Review ${jobs.length} ${jobs.length === 1 ? "email" : "emails"}`, `<form class="form-stack" id="send-batch-form" data-connection="${h(gmail.connectionId)}">
+    <p class="subtle">${gmail.connected ? `From: ${h(gmail.email)}. ` : ""}Send limit: ${sendLimit}. ${state.attachment ? `Each message includes ${h(state.attachment.name)}.` : "No résumé is attached."}</p>
+    ${jobs.map(job => {
+      const draft = state.drafts[job.id];
+      return `<div class="role-suggestion"><input type="hidden" name="jobs" value="${h(job.id)}">
+        <h3>${h(draft.subject)}</h3><p class="subtle">To: ${h(draft.email)}</p>
+        <p class="detail-text">${h(draft.body)}</p></div>`;
+    }).join("")}
+    <p class="subtle">${gmail.connected ? "Check the recipients and messages before approving the batch." : "Connect Gmail from the Outreach page to send this batch."}</p>
+    <button class="button primary" type="submit"${gmail.connected ? "" : " disabled"}>${icon("mail")} Send ${jobs.length} via Gmail</button>
+    <p class="form-error" role="alert"></p>
+  </form>`);
+}
+
+async function sendBatch(form) {
+  if (batchWorking || !gmail.connected) return;
+  const ids = new FormData(form).getAll("jobs");
+  const queue = ids.map(id => ({ ...state.drafts[id], id }));
+  const error = form.querySelector(".form-error");
+  const button = form.querySelector("button[type=submit]");
+  button.disabled = true;
+  batchWorking = true;
+  batchStatus = "Sending the approved batch…";
+  try {
+    const { results } = await postJSON("gmail/send", { items: queue, limit: sendLimit, attachment: state.attachment, connectionId: form.dataset.connection });
+    applyMailResults(results);
+    const sent = results.filter(item => item.status === "sent").length;
+    const problem = results.find(item => item.status !== "sent");
+    batchStatus = `Gmail confirmed ${sent} of ${queue.length} sent.${problem ? ` ${problem.detail}` : ""}`;
+    if (dialog.open && form.isConnected) dialog.close();
+    notify(batchStatus);
+  } catch (failure) {
+    error.textContent = failure.message;
+    batchStatus = failure.message;
+  } finally {
+    batchWorking = false;
+    button.disabled = false;
+    await refreshGmail();
+    const status = document.querySelector("#batch-status");
+    if (status) status.textContent = batchStatus;
+  }
+}
 
 function exportDraft(channel) {
   const form = document.querySelector("#draft-form");
@@ -1004,6 +1217,7 @@ window.addEventListener("hashchange", () => {
   render();
   if (page === "overview" || (page === "discover" && !searchSnapshot)) loadRecentListings();
   window.scrollTo(0, 0);
+  if (page === "outreach") refreshGmail();
 });
 
 document.addEventListener("click", event => {
@@ -1099,6 +1313,18 @@ document.addEventListener("click", event => {
     runDiscovery();
   }
   if (name === "open-workspace") route("overview");
+  if (name === "sign-in-google") {
+    if (gmail.configured) connectGmail(button);
+    else gmailSetup();
+  }
+  if (name === "disconnect-gmail") {
+    postJSON("gmail/disconnect", {}).then(status => {
+      gmail = status;
+      updateGmailUI();
+      mailChannel?.postMessage({ status: "signed-out" });
+      notify("Signed out of Google on this workspace.");
+    }).catch(error => notify(error.message));
+  }
   if (name === "clear-keys") {
     updateKeys({ clear: true });
   }
@@ -1126,6 +1352,14 @@ document.addEventListener("change", event => {
     else selectedResumeRoles.delete(input.dataset.resumeRole);
   }
   if (input.name === "resume" && input.form?.id === "profile-form" && input.files.length) input.form.requestSubmit();
+  if (input.name === "jobs" && input.form?.id === "prepare-form") {
+    if (input.checked) prepareJobs.add(input.value);
+    else prepareJobs.delete(input.value);
+  }
+  if (input.dataset.send) {
+    if (input.checked) sendJobs.add(input.dataset.send);
+    else sendJobs.delete(input.dataset.send);
+  }
   if (input.id === "filter-stage") {
     stageFilter = input.value;
     document.querySelector("#tracker-rows").innerHTML = trackerRows();
@@ -1147,6 +1381,10 @@ document.addEventListener("submit", async event => {
   if (form.id === "discovery-form") await runDiscovery(form);
   if (form.id === "board-form") await loadBoard(form);
   if (form.id === "resume-analysis-form") await refineRoles(form);
+  if (form.id === "gmail-form") await connectGmail(form.querySelector("button[type=submit]"), form);
+  if (form.id === "prepare-form") await prepareBatch(form);
+  if (form.id === "review-batch-form") reviewBatch(form);
+  if (form.id === "send-batch-form") await sendBatch(form);
   if (form.id === "keys-form") {
     await updateKeys(formValues(form));
   }
@@ -1178,7 +1416,27 @@ document.addEventListener("visibilitychange", () => {
 });
 postJSON("keys/status", {}).then(status => {
   credentials = status;
+  if (status.gemini.configured && !status.groq.configured) batchProvider = "gemini";
   displayKeyStatus();
 }).catch(error => {
   if (page === "profile") notify(error.message);
 });
+const gmailCallback = new URLSearchParams(location.search).get("gmail");
+if (gmailCallback) {
+  history.replaceState(null, "", `${location.pathname}${location.hash}`);
+  mailChannel?.postMessage({ status: gmailCallback, page });
+  if (sessionStorage.getItem("shortlist-gmail-popup")) {
+    sessionStorage.removeItem("shortlist-gmail-popup");
+    window.close();
+  } else notify(gmailCallback === "connected" ? "Gmail connected." : "Gmail was not connected. Check your OAuth settings.");
+}
+mailChannel?.addEventListener("message", ({ data }) => {
+  if (data?.status === "connected") {
+    if (dialog.querySelector("#gmail-form")) dialog.close();
+    if (page === "landing" && data.page === "overview") route("overview");
+    notify("Signed in with Google. Gmail is connected.");
+  }
+  if (data?.status === "failed") notify("Gmail was not connected. Check your OAuth settings.");
+  refreshGmail();
+});
+refreshGmail();

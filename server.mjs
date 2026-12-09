@@ -6,6 +6,7 @@ import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { load } from "cheerio";
 import { portals, roleTypes, india, matchesType, maxSearchRoles, monthlyPay, payFromPosting, searchRoles, workMode, workModes } from "./discovery.js";
+import { beginGmail, disconnectGmail, finishGmail, resultsGmail, sendGmail, statusGmail } from "./gmail.mjs";
 import { changeKeys, environmentKey, keysStatus, storedKeys } from "./provider-keys.mjs";
 
 const exec = promisify(execFile);
@@ -716,6 +717,13 @@ createServer(async (request, response) => {
     if (![`localhost:${port}`, `127.0.0.1:${port}`].includes(request.headers.host)) throw new RequestError("Use the local Shortlist address.", 403);
     const url = new URL(request.url || "/", `http://${request.headers.host}`);
     const path = url.pathname;
+    if (request.method === "GET" && path === "/oauth/gmail/callback") {
+      let result = "connected";
+      let returnTo = "";
+      try { returnTo = await finishGmail(url.searchParams, request.headers.host); } catch { result = "failed"; }
+      response.writeHead(303, { Location: `/?gmail=${result}${returnTo ? `#${returnTo}` : ""}`, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+      return response.end();
+    }
     if (request.method === "GET" && Object.hasOwn(staticFiles, path)) {
       const [filename, type] = staticFiles[path];
       response.writeHead(200, { "Content-Type": type.startsWith("image/") ? type : `${type}; charset=utf-8`, "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff" });
@@ -725,6 +733,8 @@ createServer(async (request, response) => {
     const handlers = {
       "/api/draft": draft, "/api/discover": search, "/api/resume-roles": resumeRoles,
       "/api/keys/status": keysStatus, "/api/keys/save": changeKeys,
+      "/api/gmail/start": (input, host) => beginGmail(input, host), "/api/gmail/status": statusGmail,
+      "/api/gmail/disconnect": disconnectGmail, "/api/gmail/results": resultsGmail, "/api/gmail/send": sendGmail,
     };
     if ((!Object.hasOwn(handlers, path) && path !== "/api/resume") || request.method !== "POST") return send(response, 404, { error: "Not found." });
     if (request.headers.origin && request.headers.origin !== `http://${request.headers.host}`) throw new RequestError("Use the local Shortlist page.", 403);
@@ -737,7 +747,7 @@ createServer(async (request, response) => {
       }
     }
     if (request.headers["content-type"] !== "application/json") throw new RequestError("Expected a JSON request.", 415);
-    const raw = await body(request, 180_000);
+    const raw = await body(request, path === "/api/gmail/send" ? 3_500_000 : 180_000);
     let input;
     try { input = JSON.parse(raw); } catch { throw new RequestError("Invalid JSON."); }
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new RequestError("Invalid request.");
