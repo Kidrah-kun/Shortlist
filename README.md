@@ -47,3 +47,9 @@ Outreach drafts can be saved locally or exported as `.eml` files. AI requests se
 To send directly from Shortlist, enable the Gmail API in Google Cloud and create a Web application OAuth client with `http://localhost:8080/oauth/gmail/callback` as an authorized redirect URI. Add your account as a test user if your OAuth app is in testing. Enter the client credentials when connecting Gmail, or set `GMAIL_CLIENT_ID` and `GMAIL_CLIENT_SECRET` before starting Shortlist. Use the same hostname and port in both the browser and the redirect URI.
 
 Prepare a batch in Outreach, review the recipients and messages, and confirm sending. OAuth data, the send ledger, and saved API keys are stored locally under `~/.shortlist`.
+
+## Public browser edition
+
+Vercel runs `node build-public.mjs` and serves only the browser assets in `dist`. Try a fictional role, paste sample résumé text, save an application, then export an outreach draft as an .eml file. Data persists in the current browser. Use sample information on shared devices. Company board searches query Greenhouse directly.
+
+The local edition adds multi-board discovery, document extraction, API providers and Gmail. The public deployment has no server, shared accounts or messaging credentials.

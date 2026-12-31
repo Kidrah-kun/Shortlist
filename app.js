@@ -6,6 +6,7 @@ import { maxSearchRoles, payLabel, portals, roleTypes, searchRoles, workMode, wo
 import { identifyRoles } from "./resume.js";
 import { readSearchCache, writeSearchCache } from "./search-cache.js";
 
+const publicMode = document.documentElement.hasAttribute("data-public");
 const app = document.querySelector("#app");
 const dialog = document.querySelector("#dialog");
 const notice = document.querySelector("#notice");
@@ -79,6 +80,16 @@ let discoveryStatus = "";
 let discoveryRequest;
 let searchSnapshot;
 let previewSnapshot;
+if (publicMode) {
+  const jobs = [
+    ["Full-stack Intern", "Example Studio", "React, Node.js, Express and MongoDB. Build a team dashboard and write API tests."],
+    ["Machine Learning Intern", "Example Labs", "Python, pandas, scikit-learn and SQL. Evaluate classification models and report results."],
+    ["Frontend Engineer", "Example Works", "TypeScript, React, CSS and accessibility. Build responsive interfaces."],
+  ].map(([title, company, description], i) => ({
+    title, company, description, location: "Remote", source: "Other", url: "https://example.org/jobs/" + (i + 1),
+  }));
+  previewSnapshot = { result: { jobs }, criteria: {}, storedAt: Date.now() };
+}
 let previewRequest;
 let previewStatus = "";
 let discoveryFeedTab = "search";
@@ -120,6 +131,7 @@ function save(patch) {
 }
 
 async function api(endpoint, options) {
+  if (publicMode) throw new Error("This feature requires the local edition.");
   let response;
   try {
     response = await fetch(`/api/${endpoint}`, { method: "POST", ...options });
@@ -178,6 +190,8 @@ function googleButton() {
 }
 
 function landingAccount() {
+  if (publicMode) return `${action("Explore workspace", "open-workspace", "arrow", "primary")}
+    <p class="subtle">No login needed. Data stays in this browser. <a href="https://github.com/Kidrah-kun/Shortlist">Run locally for Gmail and AI tools</a></p>`;
   return gmail.connected
     ? `${action("Open workspace", "open-workspace", "arrow", "primary")}<p class="subtle signed-in">Signed in as ${h(gmail.email)} ${textAction("Sign out", "disconnect-gmail")}</p>`
     : `<div class="actions">${googleButton()}${action("Explore without signing in", "open-workspace", "arrow")}</div>
@@ -195,15 +209,15 @@ function landing() {
         <div class="landing-copy">
           <div class="eyebrow">${icon("logo")} THE CAREER WORKSPACE</div>
           <h1>Make your <span>next move.</span></h1>
-          <p>Find roles that fit, keep your applications in one place, and send thoughtful outreach from your own Gmail account.</p>
+          <p>Find roles that fit, track applications and prepare tailored outreach drafts.</p>
           <div class="landing-account" id="landing-account">${landingAccount()}</div>
         </div>
         ${artwork("briefcase", "landing-art")}
       </section>
       <section class="landing-features" aria-label="What you can do with Shortlist">
-        <article class="card art-search">${artwork("search", "landing-feature-art")}<div class="eyebrow">01 / DISCOVER</div><h2>Find work that fits.</h2><p>Search live job boards using your roles, pay, location, and work preferences.</p></article>
+        <article class="card art-search">${artwork("search", "landing-feature-art")}<div class="eyebrow">01 / DISCOVER</div><h2>Find work that fits.</h2><p>Explore company job boards and compare openings with your skills.</p></article>
         <article class="card art-briefcase">${artwork("briefcase", "landing-feature-art")}<div class="eyebrow">02 / TRACK</div><h2>Keep tabs on every role.</h2><p>Save promising jobs and follow them from shortlist through interviews and offers.</p></article>
-        <article class="card art-envelope">${artwork("envelope", "landing-feature-art")}<div class="eyebrow">03 / REACH OUT</div><h2>Send from your Gmail.</h2><p>Prepare tailored drafts with your résumé attached and approve them before sending.</p></article>
+        <article class="card art-envelope">${artwork("envelope", "landing-feature-art")}<div class="eyebrow">03 / REACH OUT</div><h2>Write a first draft.</h2><p>Personalize messages and export them for review in your email app.</p></article>
       </section>
     </main>
     <footer class="workspace-footer">${icon("lock")} Local workspace <span>Your jobs and drafts stay in this browser.</span></footer>
@@ -269,7 +283,7 @@ function overviewRows() {
 
 function overviewPanel() {
   const choices = [
-    ["recent", overviewFeed() === searchSnapshot && searchSnapshot ? "Latest search" : "Recent listings"],
+    ["recent", overviewFeed() === searchSnapshot && searchSnapshot ? "Latest search" : publicMode ? "Sample roles" : "Recent listings"],
     ["saved", "Saved roles"],
     ...[...new Set(state.jobs.map(job => job.source))].map(source => [source, source]),
   ];
@@ -285,7 +299,7 @@ function overviewStats() {
   const matches = new Map([...discovered, ...state.jobs.filter(job => job.stage === "Saved")].map(job => [job.url || job.id, job]));
   const high = [...matches.values()].filter(job => matchFor(job).score >= 75).length;
   const inProgress = state.jobs.filter(job => ["Applied", "Interviewing", "Offer"].includes(job.stage)).length;
-  return `${stat("Discovered", feed ? discovered.length : "—", feed === searchSnapshot && feed ? "In your latest search" : "From recent public listings", "briefcase", "peach")}
+  return `${stat("Discovered", feed ? discovered.length : "—", feed === searchSnapshot && feed ? "In your latest search" : publicMode ? "Sample opportunities" : "From recent public listings", "briefcase", "peach")}
     ${stat("Strong matches", high, "Fit score of 75 or higher", "target", "mint")}
     ${stat("In progress", inProgress, "Applied through offer", "chart", "gold")}
     ${stat("Email drafts", Object.keys(state.drafts).length, "Ready for your review", "mail", "")}`;
@@ -315,7 +329,7 @@ function overview() {
     </section>
     <section class="card feature-card art-search">
       ${artwork("search", "feature-art")}
-      <div class="eyebrow">DISCOVER</div><h2>Find your fit</h2><p>Search recent roles using your preferences.</p>${textAction("Search roles", "discover")}
+      <div class="eyebrow">DISCOVER</div><h2>Find your fit</h2><p>Search company boards or review sample roles.</p>${textAction("Search roles", "discover")}
     </section>
     <section class="card feature-card art-envelope">
       ${artwork("envelope", "feature-art")}
@@ -340,8 +354,9 @@ function discoveryRoleFilters() {
 }
 
 function discover() {
-  return `${title("DISCOVERY", "Find opportunities", "Search recent listings across Indian job boards, public portals, and company career sites.")}
-    <div class="discovery-workspace">
+  return `${title("DISCOVERY", "Find opportunities", publicMode ? "Try a sample, search a company board or paste a listing." : "Search recent listings across Indian job boards, public portals, and company career sites.")}
+${publicMode ? `<section class="card"><h2>Sample roles</h2><p class="subtle">Fictional examples for trying the tracker. Search a Greenhouse board below for real listings.</p>
+    ${overviewFeed().result.jobs.map((job, i) => jobRow(job, i, { listing: true })).join("")}</section>` : `    <div class="discovery-workspace">
     <section class="card discovery-card" aria-labelledby="discovery-filters-title">
       <div class="section-top"><div><div class="eyebrow">YOUR PREFERENCES</div><h2 id="discovery-filters-title">Search filters</h2></div></div>
       <form class="form-stack" id="discovery-form">
@@ -377,7 +392,7 @@ function discover() {
       <div id="discovery-results">${discoveryResults()}</div>
     </section>
     </div>
-    <div class="two-cols">
+`}    <div class="two-cols">
       <section class="card">
         <div class="section-top"><div><h2>Search a specific company</h2><p>Read a public Greenhouse board directly, without an API key.</p></div></div>
         <form class="form-stack" id="board-form">
@@ -472,6 +487,11 @@ function tracker() {
 }
 
 function outreach() {
+  if (publicMode) return `${title("MESSAGES", "Outreach", "Select a tracked role to edit or download a draft. No messages are sent.")}
+    <section class="card form-stack">${state.jobs.map(job =>
+      `<div class="section-top"><div><strong>${h(job.title)}</strong><p>${h(job.company)}</p></div>
+      ${action(state.drafts[job.id] ? "Edit draft" : "Draft outreach", "draft", "mail", "primary", job.id)}</div>`
+    ).join("") || `<p>Save a listing to start drafting.</p>${action("Find opportunities","discover","arrow")}`}</section>`;
   const jobs = state.jobs.filter(job => Object.hasOwn(state.drafts, job.id) || (job.outreach && job.outreach !== "Not contacted"));
   const pending = state.jobs.filter(job => job.email && job.description && !Object.hasOwn(state.drafts, job.id) && !["Sent", "Replied"].includes(job.outreach));
   return `${title("MESSAGES", "Outreach", "Prepare tailored emails, review them together, and send the approved batch through Gmail.")}
@@ -527,14 +547,14 @@ function gmailSetup() {
 function resumeSuggestions() {
   const { skills, roles } = roleSuggestions();
   return `<section class="card form-stack">
-    <div><h2>Roles from your résumé</h2><p class="subtle">Select one or more roles to search together. Skill gaps are suggestions; check each posting’s eligibility requirements.</p></div>
+    <div><h2>Roles from your résumé</h2><p class="subtle">Review the roles that match your skills. Skill gaps are suggestions; check each posting’s eligibility requirements.</p></div>
     ${skills.length ? `<p class="subtle"><strong>Detected skills:</strong> ${h(skills.join(", "))}</p>` : ""}
     ${roles.map(role => `<div class="role-suggestion">
-      <div class="section-top"><div><label class="resume-role"><input type="checkbox" data-resume-role="${h(role.title)}"${selectedResumeRoles.has(role.title) ? " checked" : ""}><strong>${h(role.title)}</strong></label><p>${h(role.matched.join(", "))}</p></div><span class="chip ${role.kind === "Stretch" ? "neutral" : "fit"}">${h(role.kind)}</span></div>
+      <div class="section-top"><div><label class="resume-role"><input type="checkbox" ${publicMode ? "hidden" : ""} data-resume-role="${h(role.title)}"${selectedResumeRoles.has(role.title) ? " checked" : ""}><strong>${h(role.title)}</strong></label><p>${h(role.matched.join(", "))}</p></div><span class="chip ${role.kind === "Stretch" ? "neutral" : "fit"}">${h(role.kind)}</span></div>
       ${role.gaps.length ? `<p class="subtle"><strong>Build next:</strong> ${h(role.gaps.join(", "))}</p>` : ""}
-    </div>`).join("") || `<p class="subtle">${state.profile.resumeText ? "No strong role suggestions from the local skill matcher. Try AI analysis for broader coverage." : "Upload and save your résumé to get suggestions here."}</p>`}
-    ${roles.length ? `<div>${action("Search selected roles", "roles-search", "search", "primary")}</div>` : ""}
-    ${state.profile.resumeText ? `<form id="resume-analysis-form" class="actions">
+    </div>`).join("") || `<p class="subtle">${state.profile.resumeText ? "No strong role suggestions from the local skill matcher." : "Save your résumé text to get suggestions here."}</p>`}
+    ${!publicMode && roles.length ? `<div>${action("Search selected roles", "roles-search", "search", "primary")}</div>` : ""}
+    ${!publicMode && state.profile.resumeText ? `<form id="resume-analysis-form" class="actions">
       <label class="field">AI provider<select name="provider">${options(["groq", "gemini"], credentials.gemini?.configured && !credentials.groq?.configured ? "gemini" : "groq")}</select></label>
       <button class="button" type="submit">${icon("logo")} Refine with AI</button></form><p class="subtle">AI analysis sends the extracted résumé text to the selected provider.</p>` : ""}
     <p class="subtle" id="role-status" role="status">${h(roleStatus)}</p>
@@ -545,9 +565,9 @@ function profile() {
   const p = state.profile;
   return `${title("PREFERENCES", "My profile", "Set the signals Shortlist uses to rank roles and personalize your emails.")}
     <div class="two-cols">
-      <section class="card"><div class="section-top"><div><h2>Your résumé</h2><p>Upload it to automatically extract text and suggest roles. You can add preferences below if you want to narrow the search.</p></div></div>
+      <section class="card"><div class="section-top"><div><h2>Your résumé</h2><p>${publicMode ? "Paste sample text for local skill matching. Avoid sensitive information on shared devices." : "Upload it to automatically extract text and suggest roles."} You can add preferences below if you want to narrow the search.</p></div></div>
         <form id="profile-form" class="form-stack">
-          <div class="form-grid">
+${publicMode ? `<input type="hidden" name="analysisMode" value="local">` : `          <div class="form-grid">
             <label class="field">Automatic role analysis<select name="analysisMode">
               <option value="local">Local skill matching</option>
               <option value="groq"${p.analysisMode === "groq" ? " selected" : ""}>Groq</option>
@@ -556,7 +576,7 @@ function profile() {
             <label class="field">Upload résumé<input type="file" name="resume" accept=".pdf,.docx"><span class="subtle">PDF or DOCX, up to 2 MB. Choosing a file saves it automatically.</span></label>
           </div>
           <p class="subtle">${state.attachment ? `Saved file: ${h(state.attachment.name)}` : "No résumé attached yet."} Choosing Groq or Gemini sends the extracted text to that provider.</p>
-          <label class="field">Extracted résumé text<textarea name="resumeText" rows="5" maxlength="16000" placeholder="Text appears here after upload. You can edit or paste it.">${h(p.resumeText)}</textarea></label>
+`}          <label class="field">Extracted résumé text<textarea name="resumeText" rows="5" maxlength="16000" placeholder="Paste résumé text here.">${h(p.resumeText)}</textarea></label>
           ${state.attachment ? '<label><input type="checkbox" name="removeResume"> Remove saved résumé and extracted text</label>' : ""}
           <details class="source-picker"><summary>Optional career preferences</summary>
           <div class="form-grid">
@@ -572,9 +592,9 @@ function profile() {
           <p class="subtle" id="upload-status" role="status"></p>
         </form>
       </section>
-      <div class="stack">${resumeSuggestions()}<section class="card form-stack"><div><h2>API connections</h2><p class="subtle">Keys are saved on this Mac and survive reloads and server restarts. When you generate an email, the selected provider receives the listing and your profile text.</p></div>
+      <div class="stack">${resumeSuggestions()}${publicMode ? "" : `<section class="card form-stack"><div><h2>API connections</h2><p class="subtle">Keys are saved on this Mac and survive reloads and server restarts. When you generate an email, the selected provider receives the listing and your profile text.</p></div>
         <div id="key-settings">${keySettings()}</div>
-      </section></div>
+      </section>`}</div>
     </div>`;
 }
 
@@ -670,17 +690,17 @@ function showDraft(job) {
   const draft = state.drafts[job.id] || makeDraft(job, activeProfile(), attachment);
   showDialog("Outreach draft", `<form id="draft-form" data-id="${h(job.id)}" class="form-stack">
     <p class="subtle">${h(job.company)} · ${h(job.title)}</p>
-    <div class="actions">
+${publicMode ? "" : `    <div class="actions">
       <label class="field">Draft provider<select name="provider"><option value="groq">Groq</option><option value="gemini"${!credentials.groq?.configured && credentials.gemini?.configured ? " selected" : ""}>Gemini</option></select></label>
       ${action("Generate with AI", "generate", "logo", "primary")}
     </div>
-    <p class="subtle" id="draft-status" role="status"></p>
+`}    <p class="subtle" id="draft-status" role="status"></p>
     <label class="field">To<input name="email" type="email" maxlength="254" value="${h(draft.email)}" placeholder="Confirmed recruiter email"></label>
     <label class="field">Subject<input name="subject" required maxlength="250" value="${h(draft.subject)}"></label>
     <label class="field">Message<textarea name="body" required rows="10" maxlength="12000">${h(draft.body)}</textarea></label>
     <p class="subtle">${attachment ? `Résumé on email export: ${h(attachment.name)}. Add it manually if you open Gmail.` : "No résumé will be attached."}</p>
     <div class="actions"><button class="button primary">Save draft</button>
-      ${action("Download .eml", "download", "mail")}${action("Open Gmail", "gmail", "external")}
+      ${action("Download .eml", "download", "mail")}${publicMode ? "" : action("Open Gmail", "gmail", "external")}
     </div>
   </form>`);
 }
@@ -726,7 +746,7 @@ function readResume(file) {
 async function saveProfile(form) {
   const error = form.querySelector(".form-error");
   error.textContent = "";
-  const resume = form.elements.resume.files[0];
+  const resume = form.elements.resume?.files[0];
   const { removeResume, ...profile } = formValues(form);
   let attachment = state.attachment;
   let extractionMissed = false;
@@ -877,6 +897,7 @@ function refreshSearchViews() {
 }
 
 async function restoreSearches() {
+  if (publicMode) return;
   try {
     const { search, preview } = await readSearchCache();
     let changed = false;
@@ -904,6 +925,7 @@ async function rememberSearch(kind, snapshot) {
 }
 
 async function loadRecentListings(force = false) {
+  if (publicMode) return;
   await initialSearchRestore;
   if (previewRequest || searchSnapshot?.result.jobs.length ||
       (!force && previewSnapshot && Date.now() - previewSnapshot.storedAt < previewLifetime)) return;
@@ -1046,6 +1068,7 @@ function applyMailResults(results) {
 }
 
 async function refreshGmail() {
+  if (publicMode) return;
   try {
     gmail = await postJSON("gmail/status", {});
     updateGmailUI();
@@ -1414,7 +1437,7 @@ resultsChannel?.addEventListener("message", restoreSearches);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) restoreSearches();
 });
-postJSON("keys/status", {}).then(status => {
+if (!publicMode) postJSON("keys/status", {}).then(status => {
   credentials = status;
   if (status.gemini.configured && !status.groq.configured) batchProvider = "gemini";
   displayKeyStatus();
