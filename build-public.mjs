@@ -8,3 +8,12 @@ for (const file of [
 ]) await copyFile(file, "dist/" + file);
 const html = await readFile("index.html", "utf8");
 await writeFile("dist/index.html", html.replace('<html lang="en">', '<html lang="en" data-public>'));
+
+for (const [source, filename] of [
+  ["online.js","online.js"],
+  ["node_modules/pdfjs-dist/build/pdf.min.mjs","pdf.min.mjs"],
+  ["node_modules/pdfjs-dist/build/pdf.worker.min.mjs","pdf.worker.min.mjs"],
+  ["node_modules/fflate/esm/browser.js","fflate.js"],
+  ["node_modules/fflate/LICENSE","fflate-license.txt"],
+  ["node_modules/pdfjs-dist/LICENSE","pdfjs-license.txt"],
+]) await copyFile(source, "dist/" + filename);

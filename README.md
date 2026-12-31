@@ -1,10 +1,19 @@
 # Shortlist
 
-**[Try Shortlist](https://shortlist-three-pi.vercel.app/)** · [Open the sample workspace](https://shortlist-three-pi.vercel.app/#overview)
+**[Try Shortlist](https://shortlist-three-pi.vercel.app/)** · [Open your workspace](https://shortlist-three-pi.vercel.app/#overview)
 
-No account required. Choose **Full-stack Intern** from the sample roles, save the opportunity and open **Outreach** to edit a draft. The browser edition supports pasted text and Greenhouse board searches. File uploads, provider integrations and Gmail require the local server.
+Search public job sources, compare roles with your résumé, track applications and export drafts without an account. Applications, drafts and résumés persist in the current browser. Avoid shared devices.
 
-Shortlist is a local workspace for tracking job applications. Add a listing, record its status, and see how it matches your skills and preferences. The workspace saves your data in your browser.
+## Online workspace
+
+- **Discover** runs on Vercel Functions. It queries public job feeds and reports unavailable sources. Some sites require a provider key or block automated requests. Company board search also works directly with Greenhouse.
+- **My profile** reads PDF and DOCX files in the browser. Paste text for scanned PDFs. Skill matching works without a model key.
+- **AI and search providers** are optional. Enter your own keys under My profile. They remain in tab memory until reload. Requests send the relevant keys and inputs through the API to the provider. Provider quotas and charges may apply. No shared provider account is configured.
+- **Outreach** can export .eml files or open Gmail. To send directly, enable the Gmail API for a Google Web OAuth client, add your Google account to the test audience if needed, and authorize the JavaScript origin `https://shortlist-three-pi.vercel.app`. Enter only the client ID, then grant the sending permission. The browser talks directly to Google. Review each batch before confirming. Check Sent manually after any uncertain delivery.
+
+## Server and tests
+
+`api/[action].js` handles search, résumé analysis and drafting using the same services as the desktop server. No user-specific secrets or jobs are written to server storage. Run `npm ci`, `npm test` and `npm run build` to validate the Vercel build. The static directory alone does not supply the API.
 
 ## Walk through one application
 
@@ -32,7 +41,7 @@ npm start
 
 Open [Shortlist](http://localhost:8080).
 
-## Résumés
+## Local résumé extraction
 
 Upload a PDF or DOCX up to 2 MB, or paste résumé text into My profile. Shortlist extracts text locally and suggests roles based on skills. PDF extraction requires `pdftotext` (Poppler). DOCX extraction requires `unzip`.
 
@@ -46,14 +55,8 @@ Add Groq, Gemini, or Brave Search keys in My profile. Groq and Gemini can refine
 
 Outreach drafts can be saved locally or exported as `.eml` files. AI requests send the relevant résumé or listing and profile data to the selected provider.
 
-## Send through Gmail
+## Local Gmail setup
 
 To send directly from Shortlist, enable the Gmail API in Google Cloud and create a Web application OAuth client with `http://localhost:8080/oauth/gmail/callback` as an authorized redirect URI. Add your account as a test user if your OAuth app is in testing. Enter the client credentials when connecting Gmail, or set `GMAIL_CLIENT_ID` and `GMAIL_CLIENT_SECRET` before starting Shortlist. Use the same hostname and port in both the browser and the redirect URI.
 
 Prepare a batch in Outreach, review the recipients and messages, and confirm sending. OAuth data, the send ledger, and saved API keys are stored locally under `~/.shortlist`.
-
-## Public browser edition
-
-Vercel runs `node build-public.mjs` and serves only the browser assets in `dist`. Try a fictional role, paste sample résumé text, save an application, then export an outreach draft as an .eml file. Data persists in the current browser. Use sample information on shared devices. Company board searches query Greenhouse directly.
-
-The local edition adds multi-board discovery, document extraction, API providers and Gmail. The public deployment has no server, shared accounts or messaging credentials.

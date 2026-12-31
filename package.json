@@ -3,12 +3,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node server.mjs"
+    "start": "node server.mjs",
+    "test": "node --test backend.test.mjs",
+    "build": "node build-public.mjs"
   },
   "engines": {
     "node": ">=22"
   },
   "dependencies": {
-    "cheerio": "^1.2.0"
+    "fflate": "0.8.4",
+    "jsdom": "29.1.1",
+    "pdfjs-dist": "6.5.438"
   }
 }
