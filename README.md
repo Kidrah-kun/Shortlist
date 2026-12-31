@@ -1,5 +1,9 @@
 # Shortlist
 
+**[Try Shortlist](https://shortlist-three-pi.vercel.app/)** · [Open the sample workspace](https://shortlist-three-pi.vercel.app/#overview)
+
+No account required. Choose **Full-stack Intern** from the sample roles, save the opportunity and open **Outreach** to edit a draft. The browser edition supports pasted text and Greenhouse board searches. File uploads, provider integrations and Gmail require the local server.
+
 Shortlist is a local workspace for tracking job applications. Add a listing, record its status, and see how it matches your skills and preferences. The workspace saves your data in your browser.
 
 ## Walk through one application
