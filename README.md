@@ -2,9 +2,24 @@
 
 Shortlist is a local workspace for tracking job applications. Add a listing, record its status, and see how it matches your skills and preferences. The workspace saves your data in your browser.
 
+## Walk through one application
+
+1. Paste a sample résumé into **My profile** and review the suggested roles.
+2. Use **Discover** to find a listing. Save it, update its status and compare the requirements with your skills.
+3. Draft a message in **Outreach** and export it as an `.eml` file. Gmail access is optional.
+
+## Code map
+
+| Area | Entry point |
+| --- | --- |
+| Browser workflow and job records | [app.js](app.js) and [jobs.js](jobs.js) |
+| Résumé analysis | [resume.js](resume.js) |
+| Discovery and cached searches | [discovery.js](discovery.js) and [search-cache.js](search-cache.js) |
+| Local HTTP service and Gmail integration | [server.mjs](server.mjs) and [gmail.mjs](gmail.mjs) |
+
 ## Run locally
 
-Install Node.js 22 or newer, then run:
+Install Node.js 22 or newer, then run the following commands.
 
 ```sh
 npm ci
