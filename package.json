@@ -12,7 +12,9 @@
   },
   "dependencies": {
     "fflate": "0.8.4",
-    "jsdom": "29.1.1",
+    "hast-util-from-html": "2.1.0",
+    "hast-util-select": "7.0.0",
+    "hast-util-to-string": "3.0.1",
     "pdfjs-dist": "6.5.438"
   }
 }

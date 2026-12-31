@@ -1,4 +1,12 @@
-import { JSDOM } from "jsdom";
+import { fromHtml } from "hast-util-from-html";
+import { select, selectAll } from "hast-util-select";
+import { toString as nodeText } from "hast-util-to-string";
+
+function content(card, selector) {
+  const node = select(selector, card);
+  return node ? nodeText(node).trim() : "";
+}
+
 import { portals, roleTypes, india, matchesType, maxSearchRoles, monthlyPay, payFromPosting, searchRoles, workMode, workModes } from "./discovery.js";
 const text = (value, max = 16000) => typeof value === "string" ? value.trim().slice(0, max) : "";
 const sources = new Map(portals.map(portal => [portal[0], portal]));
@@ -301,7 +309,7 @@ async function aicteSearch(keywords, place, days, now, mode) {
 async function readBoardPage(url, label) {
   const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10000) });
   if (!response.ok) throw new Error(`${label} public listings returned HTTP ${response.status}.`);
-  return { document: JSDOM.fragment(await response.text()), date: Date.parse(response.headers.get("date")) || Date.now() };
+  return { document: fromHtml(await response.text(), {fragment:true}), date: Date.parse(response.headers.get("date")) || Date.now() };
 }
 
 function listingURL(href, base, source) {
@@ -340,14 +348,14 @@ async function linkedInSearch({ role, place, days, type, mode }) {
   if (workplace) params.set("f_WT", workplace);
   if (type === "Internship") params.set("f_E", "1");
   const { document } = await readBoardPage(`${base}/jobs-guest/jobs/api/seeMoreJobPostings/search?${params}`, source);
-  return Array.from(document.querySelectorAll(".base-search-card")).map(element => {
+  return selectAll(".base-search-card", document).map(element => {
     const card = element;
     return {
-      source, title: card.querySelector(".base-search-card__title")?.textContent?.trim(),
-      company: card.querySelector(".base-search-card__subtitle")?.textContent?.trim(),
-      location: card.querySelector(".job-search-card__location")?.textContent?.trim(),
-      url: listingURL(card.querySelector("a.base-card__full-link")?.getAttribute("href"), base, source),
-      postedAt: card.querySelector("time[datetime]")?.getAttribute("datetime") || "",
+      source, title: content(card, ".base-search-card__title"),
+      company: content(card, ".base-search-card__subtitle"),
+      location: content(card, ".job-search-card__location"),
+      url: listingURL(select("a.base-card__full-link", card)?.properties.href, base, source),
+      postedAt: select("time[datetime]", card)?.properties.dateTime || "",
       mode: workplace ? requestedMode : "",
       employmentType: type === "Internship" ? "Internship" : "",
     };
@@ -405,20 +413,20 @@ async function internshalaSearch({ role, place, type, mode: searchMode }) {
     const categoryPath = remote ? `${path}work-from-home-internships/` : path;
     const rolePath = remote ? `${path}work-from-home-${listingSlug}-internships/` : `${path}${listingSlug}-${internship ? "internship" : "jobs"}/`;
     const filtered = listingSlug ? await readBoardPage(rolePath, source).catch(() => null) : null;
-    const specific = Boolean(filtered?.document.querySelector(".individual_internship"));
+    const specific = Boolean(filtered && select(".individual_internship",filtered.document));
     const { document, date } = specific ? filtered : await readBoardPage(categoryPath, source);
-    return Array.from(document.querySelectorAll(".individual_internship")).flatMap(element => {
+    return selectAll(".individual_internship", document).flatMap(element => {
       const card = element;
-      const link = card.querySelector("a[href*='/detail/']");
-      const title = link?.textContent?.trim();
-      const location = card.querySelector(".locations")?.textContent?.replace(/\s+/g, " ").trim() || "";
+      const link = select("a[href*='/detail/']", card);
+      const title = link && nodeText(link).trim();
+      const location = content(card, ".locations").replace(/\s+/g, " ").trim() || "";
       const mode = workMode(location) || (location ? "On-site" : "");
-      const url = listingURL(link?.getAttribute("href"), base, source);
+      const url = listingURL(link?.properties.href, base, source);
       if (!url || !title || (!specific && !relevant(role, title)) || !relevantPlace(place, location, mode)) return [];
-      const age = card.querySelector(".status-success,.status-inactive")?.textContent?.trim() || "";
-      const salary = card.querySelector(internship ? ".stipend" : "[class*='salary'] .desktop")?.textContent?.trim();
+      const age = content(card, ".status-success,.status-inactive") || "";
+      const salary = content(card, internship ? ".stipend" : "[class*='salary'] .desktop");
       return [{
-        source, title, url, company: card.querySelector(".company_name")?.textContent?.trim(), location, mode,
+        source, title, url, company: content(card, ".company_name"), location, mode,
         postedAt: relativePosting(age, date), employmentType: internship ? "Internship" : "",
         pay: internshalaPay(salary || "", internship ? "MONTH" : "YEAR"),
       }];
@@ -432,15 +440,15 @@ async function myInternshipsSearch({ role, place, type, now, days }) {
   if (!["Any", "Internship"].includes(type)) return [];
   const base = "https://myinternships.in";
   const { document, date } = await readBoardPage(`${base}/internships`, source);
-  return Array.from(document.querySelectorAll("a[href^='/internships/']")).flatMap(element => {
+  return selectAll("a[href^='/internships/']", document).flatMap(element => {
     const card = element;
-    const href = card?.getAttribute("href");
+    const href = card.properties.href;
     if (!/\/internships\/(?:[\da-f]{24}|[^/]+-[\da-f]{6,})\/?$/i.test(href)) return [];
-    const title = card.querySelector("h2,h3,h4")?.textContent?.trim();
+    const title = content(card, "h2,h3,h4");
     if (!title || !relevant(role, title)) return [];
-    const cardText = card.textContent.replace(/\s+/g, " ");
+    const cardText = nodeText(card).replace(/\s+/g, " ");
     if (!/^india$/i.test(place) && !relevantPlace(place, cardText, workMode(cardText))) return [];
-    const labels = Array.from(card.querySelectorAll("span")).map(el => el.textContent.trim());
+    const labels = selectAll("span", card).map(el => nodeText(el).trim());
     const age = labels.find(label => /^(?:today|yesterday|\d+[dhw]\s+ago)$/i.test(label));
     const postedAt = relativePosting(age || "", date);
     if (verifiedDate(postedAt, now, days) === false) return [];
