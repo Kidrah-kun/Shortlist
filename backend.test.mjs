@@ -32,3 +32,49 @@ test("job search keeps verified employer links and drops unrelated destinations"
   const [code,{jobs}]=await request("discover",{sources:["Company career sites"],publicOnly:true});
   assert.equal(code,200);assert.equal(jobs.length,1);assert.equal(new URL(jobs[0].url).hostname,"stripe.com");
 });
+
+test("draft generation uses the selected provider and returns subject and body",async t=>{
+  t.mock.method(globalThis,"fetch",async (url,options)=>{
+    assert.equal(new URL(url).hostname,"generativelanguage.googleapis.com");
+    assert.equal(options.headers["x-goog-api-key"],"test-only");
+    return Response.json({candidates:[{content:{parts:[{text:'{"subject":"Application","body":"Example message"}'}]}}]});
+  });
+  const result = await request("draft",{provider:"gemini",keys:{gemini:"test-only"},
+    job:{company:"Example",title:"Developer",description:"Build APIs"},profile:{skills:"Python"}});
+  assert.deepEqual(result,[200,{subject:"Application",body:"Example message"}]);
+});
+
+test("mocked Google authorization, delivery ledger, duplicate protection and logout",async t=>{
+  const {connect,request:online} = await import("./online.js");
+  const saved = new Map();
+  const install = (key,value) => {
+    const old = Object.getOwnPropertyDescriptor(globalThis,key);
+    Object.defineProperty(globalThis,key,{value,configurable:true});
+    t.after(()=>{ if(old) Object.defineProperty(globalThis,key,old); else delete globalThis[key]; });
+  };
+  install("window",{google:{accounts:{oauth2:{
+    initTokenClient:({callback})=>({requestAccessToken:()=>callback({access_token:"mock",expires_in:120})}),
+    hasGrantedAllScopes:()=>true,
+  }}}});
+  install("navigator",{locks:{request:(_,fn)=>fn()}});
+  install("localStorage",{getItem:key=>saved.get(key)??null,setItem:(key,value)=>saved.set(key,value)});
+  let deliveries = 0;
+  t.mock.method(globalThis,"fetch",async (url,options)=>{
+    assert.equal(options.headers.Authorization,"Bearer mock");
+    if(url.endsWith("/userinfo")) return Response.json({email_verified:true,email:"sender@example.test"});
+    assert.equal(url,"https://gmail.googleapis.com/gmail/v1/users/me/messages/send");
+    const mime=Buffer.from(JSON.parse(options.body).raw,"base64url").toString();
+    assert.match(mime,/To: recipient@example.test/);
+    assert.doesNotMatch(mime,/X-Unsent:/);
+    deliveries++;
+    return Response.json({id:"mock-id"});
+  });
+  const {connectionId} = await connect("mock.apps.googleusercontent.com");
+  const call=(action,data={})=>online("gmail/"+action,{body:JSON.stringify(data)});
+  const batch={connectionId,limit:1,items:[{id:"test",email:"recipient@example.test",subject:"Test",body:"Hello"}]};
+  assert.equal((await call("send",batch)).results[0].status,"sent");
+  await call("send",batch);
+  assert.equal(deliveries,1);
+  assert.equal((await call("disconnect")).connected,false);
+  await assert.rejects(call("send",batch),/Reconnect/);
+});
