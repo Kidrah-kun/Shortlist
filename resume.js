@@ -48,3 +48,23 @@ export function identifyRoles(resume, manualSkills = "") {
     })),
   };
 }
+
+// Embed skills in a shared role space. A vocabulary miss contributes no signal.
+const profiles = new Map();
+function vector(text) {
+  if (profiles.has(text)) return profiles.get(text);
+  const skills = identifyRoles(text).skills;
+  const weights = roleSkills.map(([, terms]) => terms.filter(t=>skills.includes(t)).length / Math.sqrt(terms.length));
+  const length = Math.hypot(...weights) || 1;
+  const value = {skills, unit:weights.map(n=>n/length)};
+  if (profiles.size >= 256) profiles.clear();
+  profiles.set(text,value);
+  return value;
+}
+export function affinity(profile, description) {
+  const a = vector(profile), b = vector(description);
+  return {
+    similarity: a.unit.reduce((sum,x,i)=>sum+x*b.unit[i],0),
+    gaps:b.skills.filter(s=>!a.skills.includes(s)),
+  };
+}

@@ -1,4 +1,16 @@
+![Project banner](docs/showcase/banner.svg)
+
+[![Project checks](https://github.com/Kidrah-kun/Shortlist/actions/workflows/checks.yml/badge.svg)](https://github.com/Kidrah-kun/Shortlist/actions/workflows/checks.yml)
+
 # Shortlist
+
+[Architecture and decisions](docs/showcase/engineering.md) · [Open workspace](https://shortlist-three-pi.vercel.app/)
+
+<details><summary>Watch the walkthrough</summary>
+
+![Walkthrough](docs/showcase/tour.gif)
+
+</details>
 
 **[Try Shortlist](https://shortlist-three-pi.vercel.app/)** · [Open your workspace](https://shortlist-three-pi.vercel.app/#overview)
 
@@ -60,3 +72,24 @@ Outreach drafts can be saved locally or exported as `.eml` files. AI requests se
 To send directly from Shortlist, enable the Gmail API in Google Cloud and create a Web application OAuth client with `http://localhost:8080/oauth/gmail/callback` as an authorized redirect URI. Add your account as a test user if your OAuth app is in testing. Enter the client credentials when connecting Gmail, or set `GMAIL_CLIENT_ID` and `GMAIL_CLIENT_SECRET` before starting Shortlist. Use the same hostname and port in both the browser and the redirect URI.
 
 Prepare a batch in Outreach, review the recipients and messages, and confirm sending. OAuth data, the send ledger, and saved API keys are stored locally under `~/.shortlist`.
+
+## Try the workflow
+
+Load the unpacked [Chrome extension](chrome-clipper) from chrome://extensions in developer mode. Click its toolbar icon on a job page, check the title and URL, and enter the employer. The extension drops query parameters and fragments, so check links that require them. Open the saved role to export an all-day iCalendar follow-up. Discovery can check your saved filters hourly with permission while the tab stays open. Browser suspension can delay checks.
+
+Role similarity uses cosine distance converted to similarity over a hand-built skill-to-role projection. It adds at most ten points. Review missing skills manually. The vocabulary is finite and the score does not predict hiring outcomes.
+
+## Hosted API
+
+POST JSON from the same origin. The limit is 180,000 bytes and 40 requests per minute per IP per warm instance. Inspect Server-Timing for handler latency. Logs contain route, duration and status. Search snapshots stay in browser storage. No shared cache holds private queries.
+
+| Path | Input | Output |
+| --- | --- | --- |
+| /api/discover | keywords, sources, location and filters | jobs and source results |
+| /api/draft | provider, keys, job and profile | draft |
+| /api/resume-roles | provider, keys and resumeText | role suggestions |
+| /api/sync | empty object for config, Google credential to read, plus jobs and version to write | clientId, snapshot or new version |
+
+Set GOOGLE_CLIENT_ID for a Google web client with the deployment origin and DATABASE_URL for TLS PostgreSQL in the hosting environment to enable optional backup. The database role needs table creation on first use. A stale version returns 409. Backups contain title, employer and stage only. Restore merges by title and employer. Sign-in is independent of Gmail permissions.
+
+Run npm test for isolated PostgreSQL and provider fixtures. Run node load.mjs for an in-process configuration benchmark excluding HTTP and database time.

@@ -3,7 +3,7 @@ import {
   sources, stageColors, stages,
 } from "./jobs.js";
 import { maxSearchRoles, payLabel, portals, roleTypes, searchRoles, workMode, workModes } from "./discovery.js";
-import { identifyRoles } from "./resume.js";
+import { affinity, identifyRoles } from "./resume.js";
 import { readSearchCache, writeSearchCache } from "./search-cache.js";
 
 const hosted = document.documentElement.hasAttribute("data-public");
@@ -155,7 +155,12 @@ function activeProfile() {
   };
 }
 
-const matchFor = job => analyze(job, activeProfile());
+const matchFor = job => {
+  const profile = activeProfile();
+  const fit = analyze(job, profile);
+  const related = affinity(profile.skills+" "+(profile.resumeText||""),job.title+" "+(job.description||""));
+  return {...fit,...related,score:Math.min(100, fit.score+Math.round(10*related.similarity))};
+};
 const scoreBadge = job => {
   const fit = matchFor(job);
   return fit.configured
@@ -346,6 +351,7 @@ function discoveryRoleFilters() {
 
 function discover() {
   return `${title("DISCOVERY", "Find opportunities", "Search recent listings across Indian job boards, public portals, and company career sites.")}
+    <button data-action="alerts">${watching ? "Stop alerts" : "Check saved search hourly while open"}</button>
     <div class="discovery-workspace">
     <section class="card discovery-card" aria-labelledby="discovery-filters-title">
       <div class="section-top"><div><div class="eyebrow">YOUR PREFERENCES</div><h2 id="discovery-filters-title">Search filters</h2></div></div>
@@ -468,6 +474,10 @@ function trackerRows() {
 
 function tracker() {
   return `${title("PIPELINE", "Applications", "Track opportunities from your first look through interviews and offers.")}
+    <section class="card"><h2>Pipeline snapshot</h2>
+    <p>${stages.map(stage=>stage+" · "+state.jobs.filter(j=>j.stage===stage).length).join(" &nbsp; / &nbsp; ")}</p>
+    <p class="subtle">Added in the last 7 days · ${weekly(0)} &nbsp; Previous 7 days · ${weekly(1)} (dated listings only)</p>
+    ${syncClient ? '<button data-action="cloud">Google backup</button>' : ""}</section>
     <section class="card"><div class="section-top"><div><h2>Your opportunities</h2><p>Select a role to view its fit, update its status, or draft outreach.</p></div></div>
       <div class="filter-row">
         <input id="search-jobs" type="search" aria-label="Search opportunities" placeholder="Search roles, companies, or sources" value="${h(search)}">
@@ -651,12 +661,14 @@ function showJob(job) {
   const locationNote = p.location ? `<p>Preferred location: ${fit.locationMatch ? "Overlap found" : job.location ? "No exact phrase match" : "Listing has no location"}</p>` : "";
   showDialog(job.title, `<div class="form-stack">
     <p class="subtle">${h([job.company, job.location, job.mode && !job.location?.includes(job.mode) ? job.mode : "", job.source, payLabel(job.pay), job.postedAt ? `Posted ${dateLabel(job.postedAt)}` : ""].filter(Boolean).join(" · "))}</p>
+    <label>Follow up on <input type="date" id="follow-date"></label><button data-action="calendar" data-id="${h(job.id)}">Download calendar reminder</button>
     <div class="match-notes">
       ${scoreBadge(job)}
       ${fit.configured ? `<p>Skill overlap: ${h(fit.matched.join(", ") || "None found in the listing")}</p>
         ${p.roles ? `<p>Target role: ${fit.roleMatch ? "Title overlap found" : "No title overlap"}</p>` : ""}${locationNote}
         ${fit.evidence ? `<p><strong>Relevant experience:</strong> ${h(fit.evidence)}</p>` : ""}
-        <p class="subtle">Based on keyword overlap. Check eligibility requirements on the listing.</p>`
+        <p class="subtle">Skills to check: ${h(fit.gaps.join(", ") || "No additional skills detected")}</p>
+        <p class="subtle">Skill, role and location overlap plus up to 10 points for related skills (${Math.round(100*fit.similarity)}% role similarity). Check eligibility requirements on the listing.</p>`
       : `<p class="subtle">Add skills and preferences in My profile to see fit estimates.</p>`}
     </div>
     ${job.description ? `<p class="detail-text">${h(job.description)}</p>` : ""}
@@ -787,7 +799,7 @@ function saveJob(form) {
     error.textContent = "That listing is already saved.";
     return;
   }
-  const job = { id: crypto.randomUUID(), stage: "Saved", postedAt: form.dataset.posted, pay: JSON.parse(form.dataset.pay), mode: form.dataset.mode, ...existing, ...values, url };
+  const job = { id: crypto.randomUUID(), added: Date.now(), stage: "Saved", postedAt: form.dataset.posted, pay: JSON.parse(form.dataset.pay), mode: form.dataset.mode, ...existing, ...values, url };
   const saved = existing ? updateJob(job) : save({ jobs: [job, ...state.jobs] });
   if (saved) {
     render();
@@ -961,6 +973,11 @@ async function runDiscovery(form) {
       body: JSON.stringify(criteria),
       signal: AbortSignal.any([discoveryRequest.signal, AbortSignal.timeout(150000)]),
     });
+    if (watching && searchSnapshot && JSON.stringify(searchSnapshot.criteria)===JSON.stringify(criteria)) {
+      const seen = new Set(searchSnapshot.result.jobs.map(j=>j.url));
+      const count = result.jobs.filter(j=>j.url && !seen.has(j.url)).length;
+      if (count && Notification.permission==="granted") new Notification("Shortlist",{body:count+" new listings"});
+    }
     searchSnapshot = { criteria, result, startedAt, storedAt: Date.now() };
     discoveryStatus = "";
     tab = "recent";
@@ -1253,6 +1270,9 @@ document.addEventListener("click", event => {
   const job = state.jobs.find(item => item.id === id);
   if (["discover", "tracker", "outreach", "profile"].includes(name)) route(name);
   if (name === "close") dialog.close();
+  if (name === "calendar" && job) reminder(job);
+  if (name === "alerts") toggleWatch();
+  if (name === "cloud") cloud();
   if (name === "add") jobForm();
   if (name === "tab") {
     tab = id;
@@ -1429,6 +1449,7 @@ document.addEventListener("submit", async event => {
   }
 });
 
+let watching = null, syncClient = null;
 render();
 const initialSearchRestore = restoreSearches();
 if (page === "overview" || page === "discover") loadRecentListings();
@@ -1462,3 +1483,82 @@ mailChannel?.addEventListener("message", ({ data }) => {
   refreshGmail();
 });
 refreshGmail();
+
+function weekly(offset) {
+  const end = Date.now() - offset*604800000;
+  return state.jobs.filter(j=>j.added<=end && j.added>end-604800000).length;
+}
+function reminder(job) {
+  const date = document.getElementById("follow-date").value.replaceAll("-","");
+  if (!/^\d{8}$/.test(date)) return notify("Choose a follow-up date.");
+  const summary = (job.title+" at "+job.company).replace(/[\r\n]/g," ").replace(/[\\,;]/g,"\\$&");
+  const stamp = new Date().toISOString().replace(/[-:]/g,"").split(".")[0]+"Z";
+  const lines = ["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Shortlist//EN","BEGIN:VEVENT","UID:"+crypto.randomUUID()+"@shortlist","DTSTAMP:"+stamp,"DTSTART;VALUE=DATE:"+date,"SUMMARY:Follow up on "+summary,"END:VEVENT","END:VCALENDAR",""];
+  const link = document.createElement("a");
+  link.href=URL.createObjectURL(new Blob([lines.join("\r\n")],{type:"text/calendar"}));
+  link.download="follow-up.ics";
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),5000);
+}
+async function toggleWatch() {
+  if (watching) {
+    clearInterval(watching);
+    watching=null;
+  } else {
+    if (!searchSnapshot) return notify("Run a search first.");
+    if (!("Notification" in window) || await Notification.requestPermission()!=="granted") return notify("Browser notifications are unavailable.");
+    watching=setInterval(()=>{if (!discoveryRequest) runDiscovery();},3600000);
+    notify("Hourly checks use your latest saved filters until you close or reload this tab.");
+  }
+  render();
+}
+async function backup(data) {
+  const res=await fetch("/api/sync",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+  const body=await res.json();
+  if (!res.ok) throw Error(body.error);
+  return body;
+}
+if (hosted) backup({}).then(({clientId})=>{
+  syncClient=clientId;
+  if (clientId && page==="tracker" && !dialog.open) render();
+}).catch(()=>{});
+function cloud() {
+  showDialog("Google backup",'<p>Sync role titles, companies and stages only. Restoring adds missing roles without replacing local records.</p><div id="identity">Loading Google…</div>');
+  online.loadGoogle();
+  const mount = document.getElementById("identity");
+  const init=()=>{
+    if (!mount.isConnected) return;
+    mount.replaceChildren();
+    window.google.accounts.id.initialize({client_id:syncClient,callback:async({credential})=>{
+      try {
+        const {jobs,version}=await backup({credential});
+        if (!mount.isConnected || !dialog.open) return;
+        mount.textContent=jobs.length+" roles in backup. ";
+        const push=document.createElement("button"), pull=document.createElement("button");
+        push.textContent="Replace cloud copy";
+        pull.textContent="Import missing roles";
+        push.onclick=async()=>{
+          if (!confirm("Replace the cloud copy with "+state.jobs.length+" local roles?")) return;
+          try {
+            await backup({credential,version,jobs:state.jobs.map(({title,company,stage})=>({title,company,stage}))});
+            dialog.close();notify("Backup saved.");
+          } catch(e){notify(e.message);}
+        };
+        pull.onclick=()=>{
+          const additions=jobs.filter(j=>!state.jobs.some(k=>k.title===j.title&&k.company===j.company)).map(j=>({...j,id:crypto.randomUUID(),source:"Other",description:"",url:"",location:""}));
+          if (save({jobs:[...state.jobs,...additions]})){dialog.close();render();notify(additions.length+" roles imported.");}
+        };
+        mount.append(push,pull);
+      } catch(e){notify(e.message);}
+    }});
+    window.google.accounts.id.renderButton(mount,{theme:"outline"});
+  };
+  if (window.google?.accounts?.id) init();
+  else document.getElementById("google-oauth").addEventListener("load",init,{once:true});
+}
+if (location.hash.startsWith("#clip?")) {
+  const params=new URLSearchParams(location.hash.slice(6));
+  history.replaceState(null,"","#tracker");
+  page="tracker";render();
+  jobForm({title:(params.get("title")||"").slice(0,160),url:safeURL(params.get("url")||"")});
+}

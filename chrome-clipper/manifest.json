@@ -1,0 +1,1 @@
+{"manifest_version":3,"name":"Save to Shortlist","version":"1.0","permissions":["activeTab"],"action":{"default_title":"Review this page in Shortlist"},"background":{"service_worker":"clip.js"}}

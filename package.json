@@ -12,9 +12,14 @@
   },
   "dependencies": {
     "fflate": "0.8.4",
+    "google-auth-library": "^11.4.1",
     "hast-util-from-html": "2.1.0",
     "hast-util-select": "7.0.0",
     "hast-util-to-string": "3.0.1",
-    "pdfjs-dist": "6.5.438"
+    "pdfjs-dist": "6.5.438",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4"
   }
 }

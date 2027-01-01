@@ -1,10 +1,18 @@
+import {sync} from "../sync.mjs";
+const windows = new Map();
 import { draft, search, resumeRoles, RequestError } from "../services.mjs";
 
-const routes = { discover: search, draft, "resume-roles": resumeRoles };
+const routes = { sync, discover: search, draft, "resume-roles": resumeRoles };
 
 export default async function handle(req, res) {
   res.setHeader("Cache-Control", "private, no-store");
-  const reply = (status, data) => res.status(status).json(data);
+  const start = performance.now();
+  const reply = (status, data) => {
+    const duration = Math.round(performance.now()-start);
+    res.setHeader("Server-Timing","app;dur="+duration);
+    if (process.env.VERCEL) console.info({route:Object.hasOwn(routes,action)?action:"unknown",status,duration});
+    return res.status(status).json(data);
+  };
   const action = new URL(req.url, "https://shortlist.invalid").pathname.split("/").pop();
   if (!Object.hasOwn(routes, action)) return reply(404, {error:"Unknown operation."});
   if (req.method !== "POST") return reply(405, {error:"POST required."});
@@ -13,6 +21,15 @@ export default async function handle(req, res) {
   if (req.headers["content-type"] !== "application/json") return reply(415,{error:"Expected JSON."});
   if (+req.headers["content-length"] > 180000) return reply(413,{error:"Request too large."});
   try {
+    const ip = req.headers["x-real-ip"];
+    if (ip) {
+      const minute = Math.floor(Date.now()/60000);
+      const entry = windows.get(ip);
+      if (!entry || entry.minute !== minute) {
+        if (windows.size >= 10000) windows.delete(windows.keys().next().value);
+        windows.set(ip,{minute,count:1});
+      } else if (++entry.count>40) return reply(429,{error:"Try again next minute."});
+    }
     const input = req.body;
     if (!input || typeof input !== "object" || Array.isArray(input)) return reply(400,{error:"Invalid request."});
     if (Buffer.byteLength(JSON.stringify(input)) > 180000) return reply(413,{error:"Request too large."});

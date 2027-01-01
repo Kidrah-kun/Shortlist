@@ -78,3 +78,31 @@ test("mocked Google authorization, delivery ledger, duplicate protection and log
   assert.equal((await call("disconnect")).connected,false);
   await assert.rejects(call("send",batch),/Reconnect/);
 });
+
+import {PGlite} from "@electric-sql/pglite";
+import {snapshot} from "./sync.mjs";
+import {affinity} from "./resume.js";
+test("backup isolation, field minimization and stale writers", async()=>{
+  const db=new PGlite();
+  try {
+    const jobs=[{title:"Engineer",company:"Example",stage:"Saved",email:"omit"}];
+    await snapshot(db,"a",jobs,0);
+    assert.deepEqual((await snapshot(db,"b")).jobs,[]);
+    assert.equal((await snapshot(db,"a")).jobs[0].email,undefined);
+    await assert.rejects(snapshot(db,"a",jobs,0),{status:409});
+    assert.equal((await snapshot(db,"a",jobs,1)).version,2);
+    await assert.rejects(snapshot(db,"a",jobs,1),{status:409});
+  } finally {await db.close();}
+});
+test("related skills and empty vectors",()=>{
+  assert.equal(affinity("","React").similarity,0);
+  assert.ok(affinity("React","React Python").gaps.includes("Python"));
+  assert.ok(affinity("React","React").similarity>0.99);
+});
+test("per-instance limits",async()=>{
+  const headers={host:"t",origin:"https://t","sec-fetch-site":"same-origin","content-type":"application/json","x-real-ip":"192.0.2.1"};
+  for(let i=0;i<41;i++) {
+    const status=await handle({headers,method:"POST",url:"/api/sync",body:{}},{setHeader(){},status(n){return {json:()=>n}}});
+    assert.equal(status,i===40?429:200);
+  }
+});
