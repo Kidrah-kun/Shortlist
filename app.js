@@ -2110,7 +2110,7 @@ async function buildOutreach(form) {
     sendJobs.clear();
     ready.forEach(id=>sendJobs.add(id));
     sendLimit=Number(prefs.limit);
-    batchStatus="Checked "+result.scanned+" postings. Created "+count+" drafts. "+ready.length+" selected for review. Nothing sent.";
+    batchStatus=(result.partial?"Some sources timed out. ":"")+"Checked "+result.scanned+" postings. Created "+count+" drafts. "+ready.length+" selected for review. Nothing sent.";
     render();
     if (gmail.connected && ready.length) reviewBatch(null);
     else document.querySelector("#draft-filter")?.scrollIntoView({block:"center"});

@@ -574,6 +574,8 @@ async function search(input) {
       return fulfilled.flatMap(feed => feed.value);
     }));
   } else if (aicte) coverage.get("AICTE Internship Portal").status = "Internships only";
+  const partialRows=[];
+  let expired=false;
   const livePortals = selected.filter(([name]) => Object.hasOwn(publicSources, name));
   const publicJobs = Promise.all(livePortals.map(async ([name]) => {
     const queries = roles.length ? roles : [""];
@@ -584,15 +586,16 @@ async function search(input) {
       for (const item of batch) {
         if (item.status === "fulfilled") {
           results.push(...item.value);
+          if (contactSearch && !expired) partialRows.push(...item.value);
           succeeded++;
         }
       }
-      if (!succeeded && batch.every(item => item.status === "rejected")) break;
+      if (expired || !succeeded && batch.every(item => item.status === "rejected")) break;
     }
     coverage.get(name).status = succeeded === queries.length ? "Public listings searched" : succeeded ? "Some roles searched" : "Public source unavailable";
     return results;
   })).then(rows => rows.flat());
-  tasks.push(publicJobs);
+  if (!contactSearch) tasks.push(publicJobs);
   const indexedPortals = selected.filter(([name]) => ![hiringSource,"AICTE Internship Portal", ...Object.keys(publicSources)].includes(name));
   if (brave || google) {
     await publicJobs;
@@ -637,7 +640,19 @@ async function search(input) {
   } else if (indexedPortals.some(([name]) => name !== "Company career sites")) {
     messages.push("Add a Gemini or Brave Search API key under My profile to search boards marked Needs search key. Public boards work without it.");
   }
-  const collected = (await Promise.all(tasks)).flat();
+  let collected;
+  if (contactSearch) {
+    // Slow sources should not hold up contacts from completed feeds.
+    const completed=tasks.map(task=>task.then(rows=>{ if (!expired) partialRows.push(...rows); }));
+    let timer;
+    try {
+      await Promise.race([Promise.all([...completed,publicJobs]),new Promise(resolve=>{
+        timer=setTimeout(()=>{expired=true;resolve();},14000);
+      })]);
+    } finally { clearTimeout(timer); }
+    if (expired) messages.unshift("Some sources timed out. Showing partial results.");
+    collected=partialRows;
+  } else collected=(await Promise.all(tasks)).flat();
   const unique = [...new Map(collected.reverse().map(row => [row.url, row])).values()];
   const indexed = selected.flatMap(([name]) => unique.filter(row => (!row.checked || (input.resumeSearch === true && !row.description && validateListing(row.url,sources.get(name)))) && row.source === name).slice(0, 12));
   const indexedURLs = new Set(indexed.map(row => row.url));
@@ -678,7 +693,7 @@ async function search(input) {
     const jobs=results.filter(job=>!targets.length || targets.some(name=>job.company.toLowerCase().includes(name)))
       .filter(job=>contactFor(job)).slice(0,100);
     for (const job of jobs) coverage.get(job.source).found++;
-    return {jobs,coverage:[...coverage.values()],warnings:[...new Set(messages)],scanned:results.length};
+    return {jobs,coverage:[...coverage.values()],warnings:[...new Set(messages)],scanned:results.length,partial:expired};
   }
   const firstFromEachSource = new Map();
   for (const job of results) {
