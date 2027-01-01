@@ -3,7 +3,11 @@ import { makeMessage } from "./jobs.js";
 const providers = ["groq", "gemini", "brave"];
 const keys = new Map();
 let account;
-let clientId;
+// Public web identifier. Only the registered production origin uses this client.
+const productionClient = location.origin === "https://shortlist-three-pi.vercel.app"
+  ? "536495197353-d0obannmrguojsue9t93vr5hs7f3ku3l.apps.googleusercontent.com" : "";
+let clientId = productionClient;
+if (productionClient) loadGoogle();
 let sending = false;
 
 export async function extract(file) {
@@ -52,7 +56,7 @@ export function loadGoogle() {
 export async function connect(id) {
   clientId = id?.trim() || clientId;
   if (!/^[\w.-]+\.apps\.googleusercontent\.com$/.test(clientId || "")) {
-    clientId = null;
+    clientId = productionClient;
     throw Error("Enter a Google web client ID.");
   }
   const oauth = window.google?.accounts?.oauth2;
@@ -78,19 +82,24 @@ export async function connect(id) {
   return status();
 }
 
-const ledgerKey = id => "shortlist-mail-v1:" + id;
+const ledgerKey = id => "shortlist-mail-v2:" + account.email.toLowerCase() + ":" + id;
+function delivery(id) {
+  if (!account) return null;
+  return localStorage.getItem(ledgerKey(id)) || localStorage.getItem("shortlist-mail-v1:" + id);
+}
 async function send({items, attachment, connectionId, limit}) {
   if (sending || !status().connected || account.id !== connectionId) throw Error("Reconnect Gmail and review this batch again.");
   if (!Number.isInteger(limit) || limit < 1 || limit > 25 || !items.length || items.length > limit ||
+      new Set(items.map(m=>m.email.trim().toLowerCase())).size !== items.length ||
       items.some(m => !/^[^\s,;<>@]+@[^\s,;<>@]+\.[^\s,;<>@]+$/.test(m.email))) throw Error("Check the recipient addresses and batch size.");
   const session = account;
   const results = [];
   sending = true;
   try {
     for (const item of items) {
-      if (account !== session) break;
+      if (!status().connected || account !== session) break;
       const key = ledgerKey(item.id);
-      const previous = localStorage.getItem(key);
+      const previous = delivery(item.id);
       if (previous) { results.push(JSON.parse(previous)); continue; }
       const encoded = new TextEncoder().encode(makeMessage(item, attachment, true));
       let binary = "";
@@ -111,7 +120,7 @@ async function send({items, attachment, connectionId, limit}) {
           record.status = "failed";
           record.detail = "Gmail declined the request. Check your authorization and quota.";
           localStorage.removeItem(key);
-          if (response.status === 401) account = null;
+          if (response.status === 401 && account === session) account = null;
         }
       } catch { /* Keep the uncertainty marker after transport errors. */ }
       results.push(record);
@@ -135,8 +144,8 @@ export async function request(endpoint, options) {
     return Object.fromEntries(providers.map(p => [p,{saved:keys.has(p),configured:keys.has(p)}]));
   }
   if (endpoint === "gmail/status") return status();
-  if (endpoint === "gmail/disconnect") { account = null; clientId = null; return status(); }
-  if (endpoint === "gmail/results") return {results:data.ids.map(id=>JSON.parse(localStorage.getItem(ledgerKey(id)))).filter(Boolean)};
+  if (endpoint === "gmail/disconnect") { account = null; clientId = productionClient; return status(); }
+  if (endpoint === "gmail/results") return {results:data.ids.map(id=>JSON.parse(delivery(id))).filter(Boolean)};
   if (endpoint === "gmail/send") return navigator.locks.request("shortlist-send",()=>send(data));
   if (!["discover","draft","resume-roles"].includes(endpoint)) throw Error("Unknown operation.");
   const needed = endpoint !== "discover" ? [data.provider] :

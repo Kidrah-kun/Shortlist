@@ -193,12 +193,12 @@ function googleButton() {
 }
 
 function landingAccount() {
-  if (hosted) return `${action("Open workspace", "open-workspace", "arrow", "primary")}
+  if (hosted && !gmail.configured) return `${action("Open workspace", "open-workspace", "arrow", "primary")}
     <p class="subtle">No account required. Applications and drafts stay in this browser. Connect Gmail in Outreach only if you want to send.</p>`;
   return gmail.connected
     ? `${action("Open workspace", "open-workspace", "arrow", "primary")}<p class="subtle signed-in">Signed in as ${h(gmail.email)} ${textAction("Sign out", "disconnect-gmail")}</p>`
     : `<div class="actions">${googleButton()}${action("Explore without signing in", "open-workspace", "arrow")}</div>
-      <p class="subtle">Connect Gmail when you’re ready to send outreach.</p>`;
+      <p class="subtle">Connect Gmail to start with your résumé. Sending requires your approval. Your workspace stays in this browser.</p>`;
 }
 
 function landing() {
@@ -545,7 +545,7 @@ function outreach() {
 
 function gmailAccountPanel() {
   return `<div><h2>Gmail account</h2><p class="subtle">${gmail.connected ? `Signed in as ${h(gmail.email)}.` : "Connect your Google account to send reviewed drafts, or export a draft without signing in."}</p></div>
-    <div class="actions">${gmail.connected ? action("Sign out", "disconnect-gmail", "") : googleButton()}</div>
+    <div class="actions">${gmail.connected ? action("Sign out", "disconnect-gmail", "") + (hosted ? action("Test delivery","test-mail","mail") : "") : googleButton() + (hosted && gmail.configured ? textAction("Use another OAuth client","custom-client") : "")}</div>
     <p class="subtle">${gmail.connected ? "Sending requires your approval." : "Sign-in grants sending permission. Shortlist doesn’t request access to read your inbox."}</p>`;
 }
 
@@ -1141,7 +1141,9 @@ async function connectGmail(button, form) {
     try {
       gmail = await online.connect(form?.elements.clientId.value);
       if (dialog.open) dialog.close();
+      if (!state.profile.sender) save({profile:{...state.profile,sender:gmail.email}});
       updateGmailUI();
+      if (page==="landing") route("profile");
       notify(senderMatches(gmail.email) ? "Gmail connected for this session." : "Connected account differs from your application email. Sending is blocked until they match.");
     } catch (error) {
       if (form) form.querySelector(".form-error").textContent = error.message;
@@ -1438,6 +1440,21 @@ document.addEventListener("click", event => {
     runDiscovery();
   }
   if (name === "open-workspace") route("overview");
+  if (name === "custom-client") gmailSetup();
+  if (name === "test-mail" && hosted && gmail.connected) {
+    showDialog("Test Gmail delivery", `<p>From and to <strong>${h(gmail.email)}</strong> · No attachments</p>
+      <h3>Shortlist delivery test</h3><p>This is a delivery test from Shortlist. No action is needed.</p>
+      <button class="button primary" data-action="confirm-test" data-id="${h(gmail.connectionId)}">Send one test to myself</button>`);
+  }
+  if (name === "confirm-test" && hosted && !batchWorking && !button.disabled && id===gmail.connectionId) {
+    button.disabled=true;
+    const item={id:"delivery-test-"+id, email:gmail.email, subject:"Shortlist delivery test",
+      body:"This is a delivery test from Shortlist. No action is needed."};
+    postJSON("gmail/send",{items:[item],limit:1,connectionId:id}).then(({results})=>{
+      button.textContent=results[0]?.status==="sent" ? "Gmail accepted the test. Check your inbox." :
+        results[0]?.status==="failed" ? "Gmail declined the test. Reconnect and check permissions." : "Delivery uncertain. Check Sent.";
+    }).catch(error=>{button.textContent=error.message;}).finally(refreshGmail);
+  }
   if (name === "sign-in-google") {
     if (gmail.configured) connectGmail(button);
     else gmailSetup();
