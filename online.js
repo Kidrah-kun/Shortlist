@@ -149,6 +149,38 @@ function delivery(id) {
   if (!account) return null;
   return localStorage.getItem(ledgerKey(id)) || localStorage.getItem("shortlist-mail-v1:" + id);
 }
+const gmailHost = "https://gmail.googleapis.com";
+const probeURL = gmailHost + "/$discovery/rest?version=v1&fields=name";
+const sendURL = gmailHost + "/gmail/v1/users/me/messages/send";
+
+function googleRequest(url,token,body) {
+  return new Promise((resolve,reject)=>{
+    const req=new XMLHttpRequest();
+    req.open(token ? "POST" : "GET",url);
+    req.timeout=token ? 30000 : 10000;
+    req.responseType="json";
+    if (token) {
+      req.setRequestHeader("Authorization","Bearer "+token);
+      req.setRequestHeader("Content-Type","application/json");
+    }
+    req.onerror=req.ontimeout=req.onabort=()=>reject(Error("Gmail connection unavailable."));
+    req.onload=()=>req.status ? resolve({status:req.status,ok:req.status>=200 && req.status<300,data:req.response}) : reject(Error("No Gmail response."));
+    req.send(body);
+  });
+}
+
+export async function checkGmailNetwork() {
+  const response=await googleRequest(probeURL);
+  if (!response.ok || response.data?.name!=="gmail") throw Error("Gmail connection unavailable.");
+}
+
+function submitMail(token,raw) {
+  const body=JSON.stringify({raw});
+  if (typeof XMLHttpRequest!=="undefined") return googleRequest(sendURL,token,body);
+  return fetch(sendURL,{method:"POST",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},
+    body,redirect:"error",signal:AbortSignal.timeout(30000)});
+}
+
 async function send({items, attachment, connectionId, limit}) {
   if (sending || !status().connected || account.id !== connectionId) throw Error("Reconnect Gmail and review this batch again.");
   if (!Number.isInteger(limit) || limit < 1 || limit > 25 || !items.length || items.length > limit ||
@@ -158,6 +190,10 @@ async function send({items, attachment, connectionId, limit}) {
   const results = [];
   sending = true;
   try {
+    if (typeof XMLHttpRequest!=="undefined") {
+      try { await checkGmailNetwork(); }
+      catch { throw Error("Could not reach Gmail. No messages submitted. Check your connection."); }
+    }
     for (const item of items) {
       if (!status().connected || account !== session) break;
       const key = ledgerKey(item.id);
@@ -170,10 +206,7 @@ async function send({items, attachment, connectionId, limit}) {
       const record = {id:item.id, status:"unconfirmed", detail:"Check Sent before retrying."};
       localStorage.setItem(key, JSON.stringify(record));
       try {
-        const response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
-          method:"POST", headers:{Authorization:"Bearer "+session.token,"Content-Type":"application/json"},
-          body:JSON.stringify({raw}), signal:AbortSignal.timeout(30000),
-        });
+        const response = await submitMail(session.token,raw);
         if (response.ok) {
           record.status = "sent";
           record.detail = "Confirmed by Gmail.";

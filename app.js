@@ -588,6 +588,7 @@ function outreach() {
 function gmailAccountPanel() {
   return `<div><h2>Gmail account</h2><p class="subtle">${gmail.connected ? `Signed in as ${h(gmail.email)}.` : "Connect your Google account to send reviewed drafts, or export a draft without signing in."}</p></div>
     <div class="actions">${gmail.connected ? action("Sign out", "disconnect-gmail", "") + (hosted ? action("Test delivery","test-mail","mail") : "") : googleButton() + (hosted && gmail.configured ? textAction("Use another OAuth client","custom-client") : "")}</div>
+    ${hosted ? textAction("Check Gmail connection","probe-gmail") : ""}
     <p class="subtle">${gmail.connected ? "Sending requires your approval." : "Sign-in grants sending permission. Shortlist doesn’t request access to read your inbox."}</p>`;
 }
 
@@ -1489,6 +1490,13 @@ document.addEventListener("click", event => {
     runDiscovery();
   }
   if (name === "open-workspace") route("overview");
+  if (name === "probe-gmail" && hosted) {
+    button.disabled=true;
+    button.textContent="Checking Gmail…";
+    online.checkGmailNetwork().then(()=>{button.textContent="Gmail API reachable · no email sent";})
+      .catch(()=>{button.textContent="Gmail API unreachable · retry check";})
+      .finally(()=>{button.disabled=false;});
+  }
   if (name === "custom-client") gmailSetup();
   if (name === "test-mail" && hosted && gmail.connected) {
     showDialog("Test Gmail delivery", `<p>From and to <strong>${h(gmail.email)}</strong> · No attachments</p>
