@@ -1,7 +1,7 @@
 import { refine, resumeName, suggestedRoles, rankMatches, contactFor, applicationDraft, emailApplication } from "./applications.js";
 import {
   analyze, escapeHTML as h, findEmails, makeMessage, safeURL,
-  sources, stageColors, stages, pipelineFile, readPipeline,
+  sources, stageColors, stages, pipelineFile, readPipeline, readReview, attachmentFor, draftIssue,
 } from "./jobs.js";
 import { maxSearchRoles, payLabel, portals, roleTypes, searchRoles, workMode, workModes } from "./discovery.js";
 import { affinity, identifyRoles } from "./resume.js";
@@ -118,7 +118,17 @@ function notify(message) {
   timer = setTimeout(() => { notice.textContent = ""; }, 4200);
 }
 
+let staleWorkspace=false;
+window.addEventListener("storage",event=>{
+  if (event.key!==key && event.key!==null) return;
+  staleWorkspace=true;
+  notify("This workspace changed in another tab. Reload before editing or sending.");
+});
 function save(patch) {
+  if (staleWorkspace) {
+    notify("Reload to see changes from the other tab before saving.");
+    return false;
+  }
   const next = { ...state, ...patch };
   try {
     localStorage.setItem(key, JSON.stringify(next));
@@ -263,7 +273,7 @@ function jobRow(job, index = 0, { status = false, listing = false, compact = fal
   const initials = (job.company || job.source || "").trim().split(/\s+/).slice(0, 2).map(word => [...word][0]).join("").toUpperCase();
   const mode = job.mode && workMode(job.location) !== job.mode ? job.mode : "";
   const locationAndPay = [job.location, mode, payLabel(job.pay)].filter(Boolean);
-  const secondary = [job.company, ...locationAndPay, job.postedAt ? dateLabel(job.postedAt) : ""].filter(Boolean).join(" · ");
+  const secondary = [job.company, reviewLabel(job), ...locationAndPay, job.postedAt ? dateLabel(job.postedAt) : ""].filter(Boolean).join(" · ");
   const metadata = compact
     ? `<small class="shortlist-meta">${job.source ? `<span class="shortlist-source">${h(job.source)}</span>` : ""}${job.company ? `<span>${h(job.company)}</span>` : ""}</small>${locationAndPay.length ? `<small class="shortlist-detail">${h(locationAndPay.join(" · "))}</small>` : ""}`
     : `<small>${h(secondary)}</small>`;
@@ -516,10 +526,19 @@ function boardResults() {
   }).join("")}`;
 }
 
+function reviewLabel(job) {
+  if (!job.review) return "";
+  const draft=state.drafts[job.id];
+  const issue=draft && draftIssue(job,draft);
+  return [job.review.track, job.review.channel,
+    issue || (job.review.priority==="Hold" ? "Check details" : job.review.priority),
+    job.outreach!=="Not contacted" ? job.outreach : ""].filter(Boolean).join(" · ");
+}
+
 function trackerRows() {
   const term = search.trim().toLowerCase();
   return state.jobs.filter(job => (!stageFilter || job.stage === stageFilter) &&
-    `${job.title} ${job.company} ${job.location} ${job.source}`.toLowerCase().includes(term))
+    `${job.title} ${job.company} ${job.location} ${job.source} ${reviewLabel(job)}`.toLowerCase().includes(term))
     .map((job, index) => jobRow(job, index, { status: true })).join("")
     || '<p class="empty">No jobs match these filters.</p>';
 }
@@ -531,6 +550,11 @@ function tracker() {
     <p>Stages reached · ${["Applied","Interviewing","Offer"].map(stage=>stage+" "+state.jobs.filter(j=>j.stage===stage || j.reached?.includes(stage)).length).join(" → ")}</p>
     <p class="subtle">Counts include recorded transitions only. Skipped stages are not inferred.</p>
     <p class="subtle">Added in the last 7 days · ${weekly(0)} &nbsp; Previous 7 days · ${weekly(1)} (dated listings only)</p>
+    ${hosted ? `<div class="review-tools">
+      ${action("Import review file","review-import","plus")}
+      ${action("Review drafts ("+Object.keys(state.drafts).length+")","outreach","mail","primary")}
+      <input type="file" id="review-input" accept=".json,application/json" hidden>
+      </div><p class="subtle">Import roles, drafts and PDFs from a private Shortlist review file. These stay in this browser.</p>` : ""}
     <details><summary>Move applications between browsers</summary>
       <p class="subtle">Transfer job titles, companies and current stages in a local file. Import skips matching titles at the same company and keeps existing records. Résumés, contacts and drafts stay here.</p>
       <div class="actions">${action("Export summary","pipeline-export","download")}
@@ -547,7 +571,7 @@ function tracker() {
 }
 
 function outreach() {
-  const jobs = state.jobs.filter(job => hosted || Object.hasOwn(state.drafts, job.id) || (job.outreach && job.outreach !== "Not contacted"));
+  const jobs = state.jobs.filter(job => (hosted && !job.review) || Object.hasOwn(state.drafts, job.id) || (job.outreach && job.outreach !== "Not contacted"));
   const pending = state.jobs.filter(job => job.email && job.description && !Object.hasOwn(state.drafts, job.id) && !["Sent", "Replied"].includes(job.outreach));
   return `${title("MESSAGES", "Outreach", "Prepare tailored emails, review them together, and send the approved batch through Gmail.")}
     <div class="two-cols">
@@ -567,11 +591,14 @@ function outreach() {
       <p class="subtle" id="batch-status" role="status">${h(batchStatus)}</p>
     </section>
     <section class="card"><div class="section-top"><div><h2>Review and send</h2><p>Choose finished drafts to review. Sending a batch requires your confirmation.</p></div></div>
+      ${jobs.some(j=>j.review) ? `<p class="subtle">${jobs.filter(j=>state.drafts[j.id]).length} drafts · ${jobs.filter(j=>state.drafts[j.id] && draftIssue(j,state.drafts[j.id])).length} need details. Track portal applications in Applications.</p>
+      <div class="filter-row"><input type="search" id="draft-search" placeholder="Company, role or contact" aria-label="Search drafts">
+      <select id="draft-filter" aria-label="Filter drafts">${options(["All drafts","AI/ML","Full stack","Needs details","Inquiry","Email application","Sent"],"All drafts")}</select></div>` : ""}
       ${jobs.map(job => {
         const draft = state.drafts[job.id];
-        const sendable = draft?.email && !["Sent", "Replied"].includes(job.outreach) && !["sent", "unconfirmed"].includes(job.mailStatus);
-        return `<div class="search-result">${sendable ? `<input type="checkbox" data-send="${h(job.id)}" aria-label="Select ${h(job.title)} at ${h(job.company)}"${sendJobs.has(job.id) ? " checked" : ""}>` : ""}
-          <div class="job-name"><strong>${h(draft?.subject || `${job.title} at ${job.company}`)}</strong><small>${h(draft?.email || job.email || "No recipient")} · ${h(job.mailStatus === "unconfirmed" ? "Check Gmail Sent" : job.outreach || "Not contacted")}</small>${draft ? contactNote(job,draft) : ""}${job.mailDetail && job.mailStatus !== "sent" ? `<small>${h(job.mailDetail)}</small>` : ""}</div>${safeURL(job.url) ? external("Posting",safeURL(job.url)) : ""}${action(draft ? "Edit draft" : "Draft outreach", "draft", "mail", "", job.id)}</div>`;
+        const sendable = draft?.email && !draftIssue(job,draft) && !["Sent", "Replied"].includes(job.outreach) && !["sent", "unconfirmed"].includes(job.mailStatus);
+        return `<div class="search-result" data-draft-row="${h(job.id)}">${sendable ? `<input type="checkbox" data-send="${h(job.id)}" aria-label="Select ${h(job.title)} at ${h(job.company)}"${sendJobs.has(job.id) ? " checked" : ""}>` : ""}
+          <div class="job-name">${job.review ? `<small class="review-company">${h(job.company)} · ${h(job.review.track)}</small>` : ""}<strong>${h(draft?.subject || `${job.title} at ${job.company}`)}</strong><small>${h(draft?.email || job.email || "No recipient")} · ${h(job.mailStatus === "unconfirmed" ? "Check Gmail Sent" : job.outreach || "Not contacted")}</small>${draft ? contactNote(job,draft) : ""}${job.mailDetail && job.mailStatus !== "sent" ? `<small>${h(job.mailDetail)}</small>` : ""}</div>${safeURL(job.url) ? external("Posting",safeURL(job.url)) : ""}${action(draft ? "Edit draft" : "Draft outreach", "draft", "mail", "", job.id)}</div>`;
       }).join("")
         || `<p class="empty">No drafts yet.</p>`}
       <div class="actions">${action("Select email applications","select-direct","mail")}</div>
@@ -732,6 +759,7 @@ function showJob(job) {
   const locationNote = p.location ? `<p>Preferred location: ${fit.locationMatch ? "Overlap found" : job.location ? "No exact phrase match" : "Listing has no location"}</p>` : "";
   showDialog(job.title, `<div class="form-stack">
     <p class="subtle">${h([job.company, job.location, job.mode && !job.location?.includes(job.mode) ? job.mode : "", job.source, payLabel(job.pay), job.postedAt ? `Posted ${dateLabel(job.postedAt)}` : ""].filter(Boolean).join(" · "))}</p>
+    ${job.review ? `<p class="subtle">${h(reviewLabel(job))}</p><div>${action("Download "+attachmentFor(state,job,state.drafts[job.id]).name,"review-pdf","download","",job.id)}</div>` : ""}
     <label>Follow up on <input type="date" id="follow-date"></label><button data-action="calendar" data-id="${h(job.id)}">Download calendar reminder</button>
     <div class="match-notes">
       ${scoreBadge(job)}
@@ -758,11 +786,14 @@ function showJob(job) {
 }
 
 function showDraft(job) {
-  const attachment = state.attachment;
+  const attachment = attachmentFor(state,job,state.drafts[job.id]);
   const draft = state.drafts[job.id] || applicationDraft(job, activeProfile(), attachment);
   showDialog("Outreach draft", `<form id="draft-form" data-id="${h(job.id)}" class="form-stack">
     <p class="subtle">${h(job.company)} · ${h(job.title)}</p>
     ${contactNote(job,draft)}
+    ${job.review ? `<p class="subtle">${h(job.description)}</p>
+      <label class="field">Résumé for this application<select name="resumeId">${Object.entries(state.resumes).map(([id,file])=>`<option value="${h(id)}"${file===attachment?" selected":""}>${h(file.name)}</option>`).join("")}</select></label>
+      <div>${action("Download selected PDF","review-pdf","download","",job.id)}</div>` : ""}
     ${safeURL(job.url) ? external("Open application",safeURL(job.url)) : ""}
     <div class="actions">
       <label class="field">Draft provider<select name="provider"><option value="groq">Groq</option><option value="gemini"${!credentials.groq?.configured && credentials.gemini?.configured ? " selected" : ""}>Gemini</option></select></label>
@@ -772,9 +803,9 @@ function showDraft(job) {
     <label class="field">To<input name="email" type="email" maxlength="254" value="${h(draft.email)}" placeholder="Confirmed recruiter email"></label>
     <label class="field">Subject<input name="subject" required maxlength="250" value="${h(draft.subject)}"></label>
     <label class="field">Message<textarea name="body" required rows="10" maxlength="12000">${h(draft.body)}</textarea></label>
-    <p class="subtle">${attachment ? `Résumé on email export: ${h(attachment.name)}. Add it manually if you open Gmail.` : "No résumé will be attached."}</p>
+    <p class="subtle">${job.review ? "Shortlist attaches the selected PDF to Gmail sends and .eml exports." : attachment ? `Résumé on email export: ${h(attachment.name)}. Add it manually if you open Gmail.` : "No résumé will be attached."}</p>
     <div class="actions"><button class="button primary">Save draft</button>
-      ${action("Download .eml", "download", "mail")}${action("Open Gmail", "gmail", "external")}
+      ${action("Download .eml", "download", "mail")}${job.review ? (!["sent","unconfirmed"].includes(job.mailStatus) && !["Sent","Replied"].includes(job.outreach) ? '<button class="button" type="submit" value="review">Save and review email</button>' : "") : action("Open Gmail", "gmail", "external")}
     </div>
   </form>`);
 }
@@ -1079,8 +1110,8 @@ async function runDiscovery(form) {
 
 function requestDraft(provider, job) {
   return postJSON("draft", {
-    provider, job, profile: activeProfile(),
-    attachment: Boolean(state.attachment),
+    provider, job:job.review ? {title:job.title,company:job.company,description:job.description,url:job.url} : job, profile: activeProfile(),
+    attachment: Boolean(attachmentFor(state,job,state.drafts[job.id])),
   });
 }
 
@@ -1259,7 +1290,7 @@ async function prepareBatch(form) {
 }
 
 function reviewBatch(form) {
-  const limit = Number(new FormData(form).get("limit"));
+  const limit = form ? Number(new FormData(form).get("limit")) : sendLimit;
   const jobs = state.jobs.filter(job => sendJobs.has(job.id) && state.drafts[job.id]?.email &&
     !["Sent", "Replied"].includes(job.outreach) && !["sent", "unconfirmed"].includes(job.mailStatus));
   if (!jobs.length || jobs.length > limit) {
@@ -1270,19 +1301,24 @@ function reviewBatch(form) {
     notify("Select only one message per recruiter email in this batch.");
     return;
   }
-  if (jobs.some(job => /\[(?:Your name|Add a project)[^\]]*\]/i.test(state.drafts[job.id].body))) {
+  if (jobs.some(job=>draftIssue(job,state.drafts[job.id]))) {
     notify("Replace the placeholders in your drafts before sending.");
     return;
   }
   if (gmail.connected && !senderMatches(gmail.email)) return notify("Connect the application email saved in My profile or update it first.");
+  if (jobs.some(job=>job.review && (!attachmentFor(state,job,state.drafts[job.id]) ||
+      gmail.connected && job.review.sender!==gmail.email.toLowerCase())))
+    return notify("Check the selected PDF and connect the original sender account.");
   sendLimit = limit;
-  reviewSnapshot = {items: jobs.map(j=>({...state.drafts[j.id],id:j.id})), attachment:state.attachment, connectionId:gmail.connectionId};
+  reviewSnapshot = {items: jobs.map(j=>({...state.drafts[j.id],id:j.id})), attachment:state.attachment, resumes:state.resumes, connectionId:gmail.connectionId};
   showDialog(`Review ${jobs.length} ${jobs.length === 1 ? "email" : "emails"}`, `<form class="form-stack" id="send-batch-form" data-connection="${h(gmail.connectionId)}">
-    <p class="subtle">${gmail.connected ? `From: ${h(gmail.email)}. ` : ""}Send limit: ${sendLimit}. ${state.attachment ? `Each message includes ${h(state.attachment.name)}.` : "No résumé is attached."}</p>
+    <p class="subtle">${gmail.connected ? `From: ${h(gmail.email)}. ` : ""}Send limit: ${sendLimit}. Review each attachment below.</p>
     ${jobs.map(job => {
       const draft = state.drafts[job.id];
       return `<div class="role-suggestion"><input type="hidden" name="jobs" value="${h(job.id)}">
         <h3>${h(draft.subject)}</h3><p class="subtle">To: ${h(draft.email)}</p>
+        <p><strong>${h(job.company)}</strong> · ${h(attachmentFor(state,job,draft)?.name || "No résumé attached")}</p>
+        ${job.review ? `<p class="subtle">${h(job.description)}</p>` : ""}
         ${contactNote(job,draft)}
         ${safeURL(job.url) ? external("Check posting",safeURL(job.url)) : ""}
         <p class="detail-text">${h(draft.body)}</p></div>`;
@@ -1295,10 +1331,11 @@ function reviewBatch(form) {
 
 async function sendBatch(form) {
   if (batchWorking || !gmail.connected) return;
+  if (staleWorkspace) return notify("Reload to review changes from the other tab.");
   const ids = new FormData(form).getAll("jobs");
   const queue = ids.map(id => ({ ...state.drafts[id], id }));
   if (!reviewSnapshot || reviewSnapshot.connectionId!==gmail.connectionId || !senderMatches(gmail.email) ||
-      reviewSnapshot.attachment!==state.attachment || JSON.stringify(queue)!==JSON.stringify(reviewSnapshot.items)) {
+      reviewSnapshot.resumes!==state.resumes || reviewSnapshot.attachment!==state.attachment || JSON.stringify(queue)!==JSON.stringify(reviewSnapshot.items)) {
     form.querySelector(".form-error").textContent = "Account, attachment or drafts changed. Review your selection again.";
     return;
   }
@@ -1308,7 +1345,7 @@ async function sendBatch(form) {
   batchWorking = true;
   batchStatus = "Sending the approved batch…";
   try {
-    const { results } = await postJSON("gmail/send", { items: queue, limit: sendLimit, attachment: state.attachment, connectionId: form.dataset.connection });
+    const { results } = await postJSON("gmail/send", { items: queue, limit: sendLimit, attachment: state.attachment, resumes:state.resumes, connectionId: form.dataset.connection });
     applyMailResults(results);
     const sent = results.filter(item => item.status === "sent").length;
     const problem = results.find(item => item.status !== "sent");
@@ -1341,7 +1378,9 @@ function exportDraft(channel) {
     })}`, "_blank", "noopener,noreferrer");
     return;
   }
-  const message = makeMessage(draft, state.attachment);
+  const job=state.jobs.find(item=>item.id===form.dataset.id);
+  if (job?.review && draftIssue(job,draft)) return notify("Complete the bracketed fields first.");
+  const message = makeMessage(draft, attachmentFor(state,job,draft));
   const url = URL.createObjectURL(new Blob([message], { type: "message/rfc822" }));
   const link = document.createElement("a");
   link.href = url;
@@ -1381,6 +1420,15 @@ document.addEventListener("click", event => {
     link.click();
     setTimeout(()=>URL.revokeObjectURL(link.href),5000);
   }
+  if (name==="review-import") document.getElementById("review-input").click();
+  if (name==="review-pdf" && job) {
+    const file=attachmentFor(state,job,button.form ? formValues(button.form) : state.drafts[job.id]);
+    const link=document.createElement("a");
+    link.href=URL.createObjectURL(new Blob([Uint8Array.from(atob(file.data),c=>c.charCodeAt(0))],{type:"application/pdf"}));
+    link.download=file.name;
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),5000);
+  }
   if (name === "pipeline-import") document.getElementById("pipeline-input").click();
   if (name === "alerts") toggleWatch();
   if (name === "cloud") cloud();
@@ -1403,7 +1451,7 @@ document.addEventListener("click", event => {
     for (const checkbox of document.querySelectorAll("[data-send]")) {
       const id=checkbox.dataset.send, row=state.jobs.find(j=>j.id===id), draft=state.drafts[id];
       const address=draft.email.trim().toLowerCase();
-      checkbox.checked=!row.checkRegion && sendJobs.size<Math.min(limit,25) && emailApplication(row,draft) && !seen.has(address);
+      checkbox.checked=!checkbox.closest("[hidden]") && !row.checkRegion && sendJobs.size<Math.min(limit,25) && emailApplication(row,draft) && !seen.has(address);
       if (checkbox.checked) {sendJobs.add(id);seen.add(address);}
     }
     notify(sendJobs.size ? "Selected "+sendJobs.size+" email applications. Review them before sending." : "No unsent email applications found.");
@@ -1531,6 +1579,18 @@ document.addEventListener("click", event => {
 });
 
 document.addEventListener("input", event => {
+  if (["draft-filter","draft-search"].includes(event.target.id)) {
+    const filter=document.getElementById("draft-filter").value;
+    const query=document.getElementById("draft-search").value.trim().toLowerCase();
+    for (const row of document.querySelectorAll("[data-draft-row]")) {
+      const job=state.jobs.find(j=>j.id===row.dataset.draftRow);
+      const draft=state.drafts[job.id];
+      row.hidden=![job.company,job.title,draft?.subject,draft?.email].join(" ").toLowerCase().includes(query) ||
+        !(filter==="All drafts" || filter===job.review?.track || filter===job.review?.channel ||
+          filter==="Sent" && job.outreach==="Sent" || filter==="Needs details" && draft && draftIssue(job,draft));
+      if (row.hidden && sendJobs.delete(job.id) && row.querySelector("[data-send]")) row.querySelector("[data-send]").checked=false;
+    }
+  }
   if (event.target.form?.id === "discovery-form") saveSearchPreferences(searchPreferences(event.target.form));
   if (event.target.name === "keywords" && event.target.form?.id === "discovery-form") {
     const roles = new Set(searchRoles(event.target.value).map(role => role.toLowerCase()));
@@ -1611,8 +1671,15 @@ document.addEventListener("submit", async event => {
   if (form.id === "draft-form") {
     if (save({ drafts: { ...state.drafts, [form.dataset.id]: formValues(form) } })) {
       dialog.close();
+      const review=event.submitter?.value==="review";
+      if (review) sendJobs.clear();
+      sendJobs.delete(form.dataset.id);
+      const savedDraft=state.drafts[form.dataset.id];
+      const issue=draftIssue(state.jobs.find(j=>j.id===form.dataset.id),savedDraft);
+      if (review && !issue) sendJobs.add(form.dataset.id);
       render();
-      notify("Outreach draft saved.");
+      notify(issue || "Outreach draft saved.");
+      if (review && !issue) reviewBatch(null);
     }
   }
 });
@@ -1758,6 +1825,14 @@ function senderMatches(email) {
 }
 
 function contactNote(job,draft) {
+  if (job.review) {
+    const {channel,recipient,priority}=job.review;
+    const issue=draftIssue(job,draft);
+    const status=channel==="Portal + email" ? "Portal submission also required" :
+      emailApplication(job,draft) ? "Email application · Applied after Gmail confirms" :
+      recipient && recipient!==draft.email?.toLowerCase() ? "Recipient changed · outreach only" : "Outreach only";
+    return `<small class="match-note">${h([issue || (priority==="Hold" ? "Check details" : priority),status,attachmentFor(state,job,draft)?.name].filter(Boolean).join(" · "))}</small>`;
+  }
   const source=contactFor(job);
   const matched=source && source.email===draft.email?.toLowerCase();
   const label=matched ? (source.direct ? "Email application · tracked as Applied after Gmail confirms sending" : source.kind+" · outreach only")
@@ -1818,7 +1893,10 @@ function openMatches(savedOnly=false) {
     .map(job=>({job,contact:contactFor(job),fit:analyze(job,profile)}))
     : rankMatches(searchSnapshot.result.jobs,{...profile,roles:criteria.keywords||profile.roles},state.jobs,criteria.junior);
   const rows=savedOnly ? candidates : refine(candidates,filters);
-  queueRows=rows.map(row=>({...row, draft:applicationDraft(row.job,profile,state.attachment,row.contact)}));
+  queueRows=rows.map(row=>({...row, draft:{
+    ...applicationDraft(row.job,profile,attachmentFor(state,row.job),row.contact),
+    ...(row.job.review ? {resumeId:row.job.review.resumeId} : {})
+  }}));
   const ready=queueRows.filter(r=>r.draft.email).length;
   showDialog(savedOnly ? "Prepare saved roles" : "Your résumé matches",`${savedOnly?"":refinementPanel()}<form id="match-queue" class="form-stack">
     <p><strong>${rows.length} new roles</strong> · ${ready} with an email · ${rows.length-ready} requiring a contact or form</p>
@@ -1882,3 +1960,40 @@ function saveApplications(form) {
   else route("outreach");
   notify("Drafts saved. Check contacts and select emails for review.");
 }
+
+if (hosted) document.addEventListener("change",async event=>{
+  const input=event.target;
+  if (input.id!=="review-input" || !input.files?.length) return;
+  const file=input.files[0];
+  input.value="";
+  if (file.size>5000000) return notify("Choose a private review file under 5 MB.");
+  try {
+    const base=state;
+    const imported=readReview(await file.text(),base);
+    if (!imported.jobs.length) return notify("All these listings are already saved.");
+    const drafts=imported.jobs.filter(j=>imported.drafts[j.id]);
+    const holds=drafts.filter(j=>draftIssue(j,imported.drafts[j.id]));
+    const tracks=[...new Set(imported.jobs.map(j=>j.review.track))];
+    showDialog("Import private review",`<div class="form-stack">
+      <p><strong>${imported.jobs.length} opportunities · ${drafts.length} drafts · ${holds.length} need details</strong></p>
+      <p>Sender · ${h(imported.sender)}</p>
+      ${tracks.map(track=>{
+        const group=imported.jobs.filter(j=>j.review.track===track);
+        const file=imported.resumes[group[0].review.resumeId];
+        return `<div class="role-suggestion"><strong>${h(track)} · ${group.length} roles</strong>
+          <p class="subtle">${group.filter(j=>imported.drafts[j.id]).length} drafts · ${h(file.name)}</p></div>`;
+      }).join("")}
+      <p class="subtle">Stored in this browser only. ${imported.skipped} duplicates skipped. Existing drafts, stages and profile are preserved. Nothing will be sent.</p>
+      <button type="button" class="button primary" id="confirm-review-import">Import ${imported.jobs.length} opportunities</button>
+    </div>`);
+    dialog.querySelector("#confirm-review-import").onclick=()=>{
+      if (base!==state) return notify("The workspace changed. Reopen the review file.");
+      if (!save({jobs:[...imported.jobs,...base.jobs],drafts:imported.drafts,resumes:imported.resumes})) return;
+      sendJobs.clear();
+      dialog.close();
+      search="";stageFilter="";
+      render();
+      notify("Imported "+imported.jobs.length+" opportunities and "+drafts.length+" drafts.");
+    };
+  } catch { notify("Review file could not be read. No changes made."); }
+});

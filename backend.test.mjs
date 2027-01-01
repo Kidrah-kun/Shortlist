@@ -226,3 +226,30 @@ test("public Google keys endpoint uses only Google's fixed URL and forwards no c
   assert.equal(res.code,405);
   assert.deepEqual(await keys({method:"GET",headers:{cookie:"fixture"}},res),{keys:[{kid:"test"}]});
 });
+
+import {readReview,attachmentFor,draftIssue} from "./jobs.js";
+test("review imports preserve the original attachments, edits, and independent application stages",()=>{
+  const pdf=name=>({name:name+".pdf",data:btoa("%PDF-1.7\n"+name+"\n%%EOF")});
+  const role={title:"Intern",company:"Example",note:"Check availability",priority:"Review",
+    channel:"Email application",subject:"Application",body:"Hello",track:"Web",link:"https://example.test/web",to:"team@example.test"};
+  const file={format:"shortlist-review-v1",sender:"sender@example.test",resumes:{Web:pdf("web"),AI:pdf("ml")},
+    roles:[role,{...role,track:"AI",link:"https://example.test/ml",channel:"Inquiry",body:"From [city]"},
+      {...role,track:"AI",link:"https://example.test/form",channel:"Portal",to:""}]};
+  const state=readReview(JSON.stringify(file),{jobs:[],drafts:{}});
+  const [web,ml,portal]=state.jobs;
+  assert.equal(Object.keys(state.drafts).length,2);
+  assert.equal(attachmentFor(state,portal).name,"ml.pdf");
+  assert.equal(attachmentFor(state,web,state.drafts[web.id]).name,"web.pdf");
+  assert.equal(attachmentFor(state,web,{resumeId:ml.review.resumeId}).name,"ml.pdf");
+  assert.equal(attachmentFor({...state,attachment:pdf("wrong")},web,{resumeId:"missing"}),undefined);
+  assert.ok(draftIssue(ml,state.drafts[ml.id]));
+  assert.ok(emailApplication(web,state.drafts[web.id]));
+  assert.ok(!emailApplication(web,{email:"different@example.test"}));
+  assert.ok(!emailApplication(ml,state.drafts[ml.id]));
+  state.drafts[web.id].subject="Edited";
+  const again=readReview(JSON.stringify(file),state);
+  assert.equal(again.skipped,3);
+  assert.equal(again.drafts[web.id].subject,"Edited");
+  file.roles[0].link="javascript:alert(1)";
+  assert.throws(()=>readReview(JSON.stringify(file),state));
+});

@@ -86,6 +86,8 @@ export function applicationDraft(job, profile, attachment, contact=contactFor(jo
 }
 
 export function emailApplication(job, draft) {
+  if (job.review) return job.review.channel==="Email application" &&
+    !!job.review.recipient && job.review.recipient===draft?.email?.trim().toLowerCase();
   const contact = contactFor(job);
   return Boolean(contact?.direct && draft?.email && contact.email===draft.email.trim().toLowerCase());
 }

@@ -312,3 +312,11 @@ dialog::backdrop { background: #000b; }
   #match-queue .queue-list { max-height:none; overflow:visible; }
   #match-queue .queue-item { grid-template-columns:minmax(0,1fr); }
 }
+
+.review-tools { display:flex; gap:10px; flex-wrap:wrap; margin:16px 0 8px; }
+.search-result[hidden] { display:none; }
+.search-result[data-draft-row] { flex-wrap:wrap; padding:15px 0; }
+.search-result[data-draft-row] .job-name { min-width:min(220px,90%); overflow-wrap:anywhere; }
+.search-result .review-company { color:var(--accent, #ff865f); font-weight:700; }
+#draft-form, #send-batch-form, .role-suggestion { overflow-wrap:anywhere; }
+#draft-form select { max-width:100%; }

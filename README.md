@@ -113,3 +113,9 @@ Run npm test for isolated PostgreSQL and provider fixtures. Run node load.mjs fo
 ### Local container
 
 Build with `docker build -t shortlist .` and publish only to loopback with `docker run --rm -p 127.0.0.1:8080:8080 shortlist`. The personal server uses local storage and optional user credentials. Do not expose it publicly. Vercel uses the separate hosted API. Identical anonymous default previews share a two-minute in-process cache. Other searches bypass it. Run node load.mjs to check local handler overhead.
+
+### Private application reviews
+
+In the hosted app, open **Applications → Import review file** to load a local Shortlist review JSON file. The preview counts new roles and drafts. Confirming merges new listing URLs into this browser and skips duplicates. Keep the original file private. Summary exports omit drafts and PDFs.
+
+Open **Outreach → Edit draft** to edit the recipient, message and résumé selection. **Save and review email** shows the final message and attachment before Gmail submission. A batch can contain different PDFs. The original sender must match the connected mailbox. Replace bracketed placeholders first. Confirmed direct applications advance to Applied. Inquiries and listings requiring a separate portal submission track email activity independently. Update their application stage manually after applying.

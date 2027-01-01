@@ -112,3 +112,69 @@ export function readPipeline(text, existing) {
   }
   return additions;
 }
+
+// Private review files contain only JSON data. Never execute HTML from a file.
+export function readReview(raw, state) {
+  const input = JSON.parse(raw);
+  const fail = () => { throw Error("Invalid review file. Check the roles, addresses and PDF attachments."); };
+  const string = (value,max) => {
+    if (typeof value!=="string" || !value.trim() || value.length>max) fail();
+    return value.trim();
+  };
+  const email = value => {
+    if (!/^[^\s,;<>@]+@[^\s,;<>@]+\.[^\s,;<>@]+$/.test(string(value,254))) fail();
+    return value.toLowerCase();
+  };
+  if (input?.format!=="shortlist-review-v1" || !Array.isArray(input.roles) ||
+      !input.roles.length || input.roles.length>250 || !input.resumes) fail();
+  const sender=email(input.sender);
+  const resumes={...state.resumes}, tracks=new Map();
+  for (const [track,file] of Object.entries(input.resumes)) {
+    string(track,60);
+    const {name,data}=file;
+    if (!/^[\w .()-]+\.pdf$/i.test(string(name,160)) || !/^JVBERi0[A-Za-z0-9+/]*={0,2}$/.test(string(data,2666668)) ||
+        !atob(data).slice(-1024).includes("%%EOF")) fail();
+    const id=Object.keys(resumes).find(k=>resumes[k].data===data) || crypto.randomUUID();
+    resumes[id]={name,data};
+    tracks.set(track,id);
+  }
+  const urls=new Set(state.jobs.map(j=>safeURL(j.url)).filter(Boolean));
+  const drafts={...state.drafts}, jobs=[];
+  for (const item of input.roles) {
+    const url=safeURL(string(item.link,2048));
+    const resumeId=tracks.get(item.track);
+    if (!url.startsWith("https://") || !resumeId ||
+        !["Email application","Inquiry","Portal + email","Portal"].includes(item.channel)) fail();
+    if (urls.has(url)) continue;
+    urls.add(url);
+    const id=crypto.randomUUID();
+    const terms=item.terms ? string(item.terms,500) : "";
+    const [place,,origin,posted]=terms.split(" · ");
+    const recipient=item.channel==="Portal" ? "" : email(item.to);
+    jobs.push({id,url,company:string(item.company,120),title:string(item.title,160),
+      location:place,postedAt:/^\d{4}-\d\d-\d\d$/.test(posted)?posted:"",
+      source:sources.includes(origin)?origin:url.includes("internship.aicte-india.org/")?"AICTE Internship Portal":
+        url.startsWith("https://news.ycombinator.com/")?"HN · Who is hiring?":"Company site",
+      description:[terms,string(item.note,3000)].filter(Boolean).join("\n"),
+      stage:"Saved",added:Date.now(),outreach:"Not contacted",email:recipient,
+      review:{track:item.track,priority:string(item.priority,60),channel:item.channel,sender,recipient,resumeId}});
+    if (recipient) {
+      const subject=string(item.subject,250);
+      if (/[\r\n]/.test(subject)) fail();
+      drafts[id]={email:recipient,subject,body:string(item.body,12000),resumeId};
+    }
+  }
+  return {jobs,drafts,resumes,sender,skipped:input.roles.length-jobs.length};
+}
+
+export function attachmentFor(state,job,draft) {
+  const id=draft?.resumeId || job?.review?.resumeId;
+  return id ? state.resumes?.[id] : state.attachment;
+}
+
+export function draftIssue(job,draft) {
+  if (!draft?.email) return "Missing recipient";
+  if (/\[[^\]\n]+\]/.test(draft.subject+"\n"+draft.body)) return "Complete bracketed fields";
+  if (job.review && !draft.resumeId) return "Choose a résumé";
+  return "";
+}

@@ -222,11 +222,13 @@ function submitMail(token,raw) {
     body,redirect:"error",signal:AbortSignal.timeout(30000)});
 }
 
-async function send({items, attachment, connectionId, limit}) {
+async function send({items, attachment, resumes, connectionId, limit}) {
   if (sending || !status().connected || account.id !== connectionId) throw Error("Reconnect Gmail and review this batch again.");
   if (!Number.isInteger(limit) || limit < 1 || limit > 25 || !items.length || items.length > limit ||
       new Set(items.map(m=>m.email.trim().toLowerCase())).size !== items.length ||
       items.some(m => !/^[^\s,;<>@]+@[^\s,;<>@]+\.[^\s,;<>@]+$/.test(m.email))) throw Error("Check the recipient addresses and batch size.");
+  if (items.some(item=>item.resumeId && (!resumes?.[item.resumeId]?.data ||
+    !resumes[item.resumeId].name?.toLowerCase().endsWith(".pdf")))) throw Error("Missing résumé. Review your drafts again.");
   const session = account;
   const results = [];
   sending = true;
@@ -240,7 +242,7 @@ async function send({items, attachment, connectionId, limit}) {
       const key = ledgerKey(item.id);
       const previous = delivery(item.id);
       if (previous) { results.push(JSON.parse(previous)); continue; }
-      const encoded = new TextEncoder().encode(makeMessage(item, attachment, true));
+      const encoded = new TextEncoder().encode(makeMessage(item, item.resumeId ? resumes[item.resumeId] : attachment, true));
       let binary = "";
       for (let i=0; i<encoded.length; i+=8192) binary += String.fromCharCode(...encoded.subarray(i,i+8192));
       const raw = btoa(binary).replaceAll("+","-").replaceAll("/","_").replace(/=+$/, "");
