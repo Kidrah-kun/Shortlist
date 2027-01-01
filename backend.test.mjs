@@ -119,3 +119,16 @@ test("coalesce only anonymous public previews",async()=>{
   await read({...query,keywords:"private"});
   assert.equal(calls,3);
 });
+
+import {pipelineFile,readPipeline} from "./jobs.js";
+test("local transfer excludes private fields and merges only new roles",()=>{
+  const role={title:"Analyst",company:"Demo",stage:"Applied",email:"private",description:"private",url:"private"};
+  const text=pipelineFile([role,role]);
+  assert.ok(!text.includes("private"));
+  const jobs=readPipeline(text,[]);
+  assert.equal(jobs.length,1);
+  assert.equal(jobs[0].stage,"Applied");
+  assert.deepEqual(readPipeline(text,[{...role,company:"demo",stage:"Offer"}]),[]);
+  assert.throws(()=>readPipeline(pipelineFile([role,{...role,stage:"Invalid"}]),[]));
+  assert.throws(()=>readPipeline("{}",[]));
+});

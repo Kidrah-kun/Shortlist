@@ -6,6 +6,8 @@
 
 [Architecture and decisions](docs/showcase/engineering.md) · [Open workspace](https://shortlist-three-pi.vercel.app/)
 
+No login or provider key is needed for public listings, local résumé matching, application tracking and draft downloads. To switch browsers, open **Applications → Move applications between browsers**. Export the JSON summary and import it in the other browser. Matching titles at the same employer are skipped. Only title, employer and current stage transfer. Keep the file private.
+
 <details><summary>Watch the walkthrough</summary>
 
 ![Walkthrough](docs/showcase/tour.gif)

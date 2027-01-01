@@ -89,3 +89,26 @@ export function makeMessage(draft, attachment, sending = false) {
     wrap(attachment.data), `--${boundary}--`, "",
   ].join("\r\n");
 }
+
+// Portable summary only. Never serialize the whole job or workspace.
+export function pipelineFile(jobs) {
+  return JSON.stringify({format:"shortlist-pipeline-v1", jobs:jobs.map(({title,company,stage})=>({title,company,stage}))});
+}
+
+export function readPipeline(text, existing) {
+  const data = JSON.parse(text);
+  if (data?.format !== "shortlist-pipeline-v1" || !Array.isArray(data.jobs)) throw Error("Invalid file");
+  const key = job => JSON.stringify([job.title.trim(),job.company.trim()]).toLowerCase();
+  const known = new Set(existing.map(key));
+  const additions = [];
+  for (const {title, company, stage} of data.jobs) {
+    if (!stages.includes(stage) || ![title,company].every(s=>typeof s==="string" && s.trim() && s.length<=160))
+      throw Error("Invalid role");
+    const id = key({title,company});
+    if (known.has(id)) continue;
+    known.add(id);
+    additions.push({id:crypto.randomUUID(),title:title.trim(),company:company.trim(),stage,
+      location:"",source:"Other",description:"",url:"",email:"",outreach:"Not contacted"});
+  }
+  return additions;
+}

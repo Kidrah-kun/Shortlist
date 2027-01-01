@@ -7,7 +7,8 @@ for (const file of [
   "assets/briefcase.webp", "assets/envelope.webp", "assets/search.webp",
 ]) await copyFile(file, "dist/" + file);
 const html = await readFile("index.html", "utf8");
-await writeFile("dist/index.html", html.replace('<html lang="en">', '<html lang="en" data-public>'));
+const sync = process.env.GOOGLE_CLIENT_ID && process.env.DATABASE_URL ? " data-sync" : "";
+await writeFile("dist/index.html", html.replace('<html lang="en">', `<html lang="en" data-public${sync}>`));
 
 for (const [source, filename] of [
   ["online.js","online.js"],

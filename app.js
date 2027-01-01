@@ -1,6 +1,6 @@
 import {
   analyze, escapeHTML as h, findEmails, makeDraft, makeMessage, safeURL,
-  sources, stageColors, stages,
+  sources, stageColors, stages, pipelineFile, readPipeline,
 } from "./jobs.js";
 import { maxSearchRoles, payLabel, portals, roleTypes, searchRoles, workMode, workModes } from "./discovery.js";
 import { affinity, identifyRoles } from "./resume.js";
@@ -45,6 +45,7 @@ const icons = {
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
   chart: '<path d="M4 4v16h16M8 15v-3m4 3V8m4 7v-5"/>',
   close: '<path d="m6 6 12 12M6 18 18 6"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
   external: '<path d="M13 4h7v7m0-7-9 9m7 0v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6"/>',
 };
 const icon = name => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
@@ -484,6 +485,12 @@ function tracker() {
     <p>Stages reached · ${["Applied","Interviewing","Offer"].map(stage=>stage+" "+state.jobs.filter(j=>j.stage===stage || j.reached?.includes(stage)).length).join(" → ")}</p>
     <p class="subtle">Counts include recorded transitions only. Skipped stages are not inferred.</p>
     <p class="subtle">Added in the last 7 days · ${weekly(0)} &nbsp; Previous 7 days · ${weekly(1)} (dated listings only)</p>
+    <details><summary>Move applications between browsers</summary>
+      <p class="subtle">Transfer job titles, companies and current stages in a local file. Import skips matching titles at the same company and keeps existing records. Résumés, contacts and drafts stay here.</p>
+      <div class="actions">${action("Export summary","pipeline-export","download")}
+      ${action("Import summary","pipeline-import","plus")}</div>
+      <input type="file" id="pipeline-input" accept=".json,application/json" hidden>
+    </details>
     ${syncClient ? '<button data-action="cloud">Google backup</button>' : ""}</section>
     <section class="card"><div class="section-top"><div><h2>Your opportunities</h2><p>Select a role to view its fit, update its status, or draft outreach.</p></div></div>
       <div class="filter-row">
@@ -984,7 +991,7 @@ async function runDiscovery(form) {
     if (watching && searchSnapshot && JSON.stringify(searchSnapshot.criteria)===JSON.stringify(criteria)) {
       const seen = new Set(searchSnapshot.result.jobs.map(j=>j.url));
       const count = result.jobs.filter(j=>j.url && !seen.has(j.url)).length;
-      if (count && Notification.permission==="granted") new Notification("Shortlist",{body:count+" new listings"});
+      if (count && Notification.permission==="granted") new Notification("Shortlist",{body:count+(count === 1 ? " new listing" : " new listings")});
     }
     searchSnapshot = { criteria, result, startedAt, storedAt: Date.now() };
     discoveryStatus = "";
@@ -1279,6 +1286,14 @@ document.addEventListener("click", event => {
   if (["discover", "tracker", "outreach", "profile"].includes(name)) route(name);
   if (name === "close") dialog.close();
   if (name === "calendar" && job) reminder(job);
+  if (name === "pipeline-export") {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([pipelineFile(state.jobs)],{type:"application/json"}));
+    link.download = "shortlist-applications.json";
+    link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),5000);
+  }
+  if (name === "pipeline-import") document.getElementById("pipeline-input").click();
   if (name === "alerts") toggleWatch();
   if (name === "cloud") cloud();
   if (name === "add") jobForm();
@@ -1526,7 +1541,7 @@ async function backup(data) {
   if (!res.ok) throw Error(body.error);
   return body;
 }
-if (hosted) backup({}).then(({clientId})=>{
+if (hosted && document.documentElement.hasAttribute("data-sync")) backup({}).then(({clientId})=>{
   syncClient=clientId;
   if (clientId && page==="tracker" && !dialog.open) render();
 }).catch(()=>{});
@@ -1570,3 +1585,19 @@ if (location.hash.startsWith("#clip?")) {
   page="tracker";render();
   jobForm({title:(params.get("title")||"").slice(0,160),url:safeURL(params.get("url")||"")});
 }
+
+document.addEventListener("change",async event=>{
+  const input = event.target;
+  if (input.id !== "pipeline-input" || !input.files.length) return;
+  const file = input.files[0];
+  input.value = "";
+  if (file.size > 5*1024*1024) return notify("Choose a summary under 5 MB.");
+  try {
+    const additions = readPipeline(await file.text(),state.jobs);
+    if (!additions.length) return notify("No new roles to import.");
+    if (save({jobs:[...state.jobs,...additions]})) {
+      render();
+      notify(`Imported ${additions.length} ${additions.length===1?"role":"roles"}.`);
+    }
+  } catch { notify("Choose a valid Shortlist summary. No roles were imported."); }
+});
