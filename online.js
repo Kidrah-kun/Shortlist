@@ -7,7 +7,23 @@ let account;
 const productionClient = globalThis.location?.origin === "https://shortlist-three-pi.vercel.app"
   ? "536495197353-d0obannmrguojsue9t93vr5hs7f3ku3l.apps.googleusercontent.com" : "";
 let clientId = productionClient;
-if (productionClient) loadGoogle();
+const sendScope = "https://www.googleapis.com/auth/gmail.send";
+const pendingKey = "shortlist-google-request";
+
+export async function finishRedirect() {
+  if (!productionClient || !/^#(?:.*&)?(?:access_token|error)=/.test(location.hash)) return;
+  const reply = new URLSearchParams(location.hash.slice(1));
+  history.replaceState(null, "", "/");
+  const pending = JSON.parse(sessionStorage.getItem(pendingKey) || "null");
+  sessionStorage.removeItem(pendingKey);
+  if (!pending?.state || reply.get("state") !== pending.state || Date.now()-pending.time>600000)
+    throw Error("This Google request expired. Please sign in again.");
+  if (reply.has("error") || !reply.get("scope")?.split(" ").includes(sendScope))
+    throw Error("Gmail sending permission was not granted.");
+  await verifyAccount(Object.fromEntries(reply));
+  history.replaceState(null, "", pending.outreach ? "/#outreach" : "/#profile");
+  return status();
+}
 let sending = false;
 
 export async function extract(file) {
@@ -59,6 +75,14 @@ export async function connect(id) {
     clientId = productionClient;
     throw Error("Enter a Google web client ID.");
   }
+  if (productionClient && clientId === productionClient) {
+    const state = crypto.randomUUID();
+    sessionStorage.setItem(pendingKey, JSON.stringify({ state, time:Date.now(), outreach:location.hash==="#outreach" }));
+    const params = new URLSearchParams({client_id:clientId, redirect_uri:location.origin+"/",
+      response_type:"token", scope:"openid email "+sendScope, prompt:"select_account", state});
+    location.assign("https://accounts.google.com/o/oauth2/v2/auth?"+params);
+    return null;
+  }
   const oauth = window.google?.accounts?.oauth2;
   if (!oauth) {
     loadGoogle();
@@ -74,6 +98,12 @@ export async function connect(id) {
     }).requestAccessToken({prompt:"select_account"});
   });
   if (!oauth.hasGrantedAllScopes(reply,"https://www.googleapis.com/auth/gmail.send")) throw Error("Sending permission was not granted.");
+  return verifyAccount(reply);
+}
+
+async function verifyAccount(reply) {
+  if (!reply.access_token || !Number.isFinite(Number(reply.expires_in)) || Number(reply.expires_in)<=30)
+    throw Error("Google session expired. Sign in again.");
   const token = reply.access_token;
   const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {headers:{ Authorization:"Bearer " + token }});
   const user = await res.json();

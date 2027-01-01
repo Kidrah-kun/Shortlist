@@ -9,6 +9,11 @@ import { readSearchCache, writeSearchCache } from "./search-cache.js";
 
 const hosted = document.documentElement.hasAttribute("data-public");
 const online = hosted ? await import("./online.js") : null;
+let connectedOnReturn, authError;
+if (hosted) {
+  try { connectedOnReturn = await online.finishRedirect(); }
+  catch (error) { authError=error.message; }
+}
 const app = document.querySelector("#app");
 const dialog = document.querySelector("#dialog");
 const notice = document.querySelector("#notice");
@@ -1139,7 +1144,9 @@ async function connectGmail(button, form) {
   if (hosted) {
     button.disabled = true;
     try {
-      gmail = await online.connect(form?.elements.clientId.value);
+      const result = await online.connect(form?.elements.clientId.value);
+      if (!result) return;
+      gmail = result;
       if (dialog.open) dialog.close();
       if (!state.profile.sender) save({profile:{...state.profile,sender:gmail.email}});
       updateGmailUI();
@@ -1552,6 +1559,12 @@ document.addEventListener("submit", async event => {
 });
 
 let watching = null, syncClient = null, queueRows = [], reviewSnapshot = null;
+if (connectedOnReturn) {
+  gmail=connectedOnReturn;
+  if (!state.profile.sender) save({profile:{...state.profile,sender:gmail.email}});
+  notify(senderMatches(gmail.email) ? "Gmail connected for this tab." : "Sender mismatch. Check My profile before sending.");
+}
+if (authError) notify(authError);
 render();
 const initialSearchRestore = restoreSearches();
 if (page === "overview" || page === "discover") loadRecentListings();
