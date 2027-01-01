@@ -1,4 +1,4 @@
-import { suggestedRoles, rankMatches, contactFor, applicationDraft, emailApplication } from "./applications.js";
+import { refine, resumeName, suggestedRoles, rankMatches, contactFor, applicationDraft, emailApplication } from "./applications.js";
 import {
   analyze, escapeHTML as h, findEmails, makeMessage, safeURL,
   sources, stageColors, stages, pipelineFile, readPipeline,
@@ -84,6 +84,8 @@ try {
 } catch {
   // The default search is usable when browser storage is unavailable.
 }
+let filters={};
+try { filters=JSON.parse(localStorage.getItem("shortlist-results-v1")) || {}; } catch {}
 let discoveryStatus = "";
 let discoveryRequest;
 let searchSnapshot;
@@ -426,6 +428,38 @@ function discoverFeed() {
   return discoveryFeedTab === "preview" && previewSnapshot ? previewSnapshot : searchSnapshot || previewSnapshot;
 }
 
+function refinementPanel() {
+  const select=(name,label,values)=>`<label class="field">${label}<select name="${name}">${options(values,filters[name])}</select></label>`;
+  const field=(name,label,max)=>`<label class="field">${label}<input name="${name}" value="${h(filters[name]||"")}" ${max ? `type="number" min="0" max="${max}"` : 'maxlength="180"'}></label>`;
+  const flag=(name,label)=>`<label class="checkbox-label"><input type="checkbox" name="${name}" ${filters[name]?"checked":""}> ${label}</label>`;
+  const active=Object.values(filters).filter(v=>v && v!=="Any" && v!=="Recommended").length;
+  return `<details class="source-picker"><summary>Refine results${active ? " · "+active+" active" : ""}</summary>
+    <form class="refine-results form-stack">
+      <p class="subtle">Filters apply to retrieved listings and résumé matches. Separate terms with commas. Changes reset the current selection and stay in this browser.</p>
+      <div class="form-grid">
+      ${select("sort","Sort by",["Recommended","Highest fit","Newest","Highest INR pay","Recruiters first","Direct applications first"])}
+      ${select("channel","Contact",["Any","Direct applications","Recruiter or HR","Any email","No published email"])}
+      ${select("level","Title level",["Any","Early career","Other","Senior"])}
+      ${select("type","Opportunity",roleTypes)}
+      ${select("mode","Work arrangement",workModes)}
+      ${select("source","Source",["Any",...portals.map(([name])=>name)])}
+      ${field("fit","Minimum fit / 100",100)}
+      ${field("pay","Minimum monthly ₹",10000000)}
+      ${field("days","Maximum age in days",365)}
+      ${field("places","Locations · any")}
+      ${field("required","Require all keywords")}
+      ${field("excluded","Exclude keywords")}
+      ${field("companies","Target companies")}
+      ${field("blocked","Exclude companies")}
+      </div>
+      ${flag("dated","Hide undated listings")}
+      ${flag("knownPay","Require comparable INR pay")}
+      ${flag("regional","Hide remote roles flagged for region checks")}
+      <div class="actions"><button type="submit" class="button primary">Apply filters</button>
+      <button class="button" type="submit" value="reset" formnovalidate>Reset filters</button></div>
+    </form></details>`;
+}
+
 function discoveryResults() {
   const snapshot = discoverFeed();
   const status = discoveryStatus || (!searchSnapshot ? previewStatus : "");
@@ -436,8 +470,10 @@ function discoveryResults() {
       <h3>Find roles worth a closer look</h3>
       <p>Enter the roles you want, choose your filters, then search current listings.</p>
     </div>`;
-  const { jobs, warnings, undated, belowPay, unknownPay, relatedRoles, suggestions, coverage } = snapshot.result;
+  const { jobs:rawJobs, warnings, undated, belowPay, unknownPay, relatedRoles, suggestions, coverage } = snapshot.result;
   const isPreview = snapshot === previewSnapshot;
+  const profile=activeProfile();
+  const jobs=refine(rawJobs.map(job=>({job,fit:analyze(job,profile),contact:contactFor(job)})),filters).map(row=>row.job);
   const { criteria, storedAt } = snapshot;
   const subtitle = isPreview ? `Public listings checked ${dateLabel(storedAt)} · Run a search to apply your preferences.`
     : `Latest search · ${dateLabel(storedAt)}${criteria.keywords ? ` · ${criteria.keywords}` : ""}`;
@@ -447,6 +483,7 @@ function discoveryResults() {
       <button type="button" data-action="discovery-feed" data-id="search" aria-pressed="${!isPreview}">Latest search</button>
       <button type="button" data-action="discovery-feed" data-id="preview" aria-pressed="${isPreview}">Recent listings</button>
     </div>` : ""}
+    ${rawJobs.length ? refinementPanel() : ""}
     ${jobs.length && !isPreview ? `<div class="actions">${action("Review matches & prepare drafts","review-matches","mail","primary")}</div>` : ""}
     <h3>${jobs.length} ${jobs.length === 1 ? "listing" : "listings"} found</h3>
     <p class="subtle">${h(subtitle)}</p>
@@ -474,7 +511,7 @@ function boardResults() {
   if (!boardStatus && !liveJobs.length) return "";
   return `<p class="subtle empty" role="status">${h(boardStatus)}</p>${liveJobs.map((job, index) => {
     const saved = state.jobs.some(item => item.url === job.url);
-    return `<div class="search-result"><div class="job-name"><strong>${h(job.title)}</strong><small>${h(job.company)} · ${h(job.location || "Location not listed")} · ${job.postedAt ? h(dateLabel(job.postedAt)) : "Posting date unavailable"}</small></div>
+    return `<div class="search-result"><div class="job-name"><strong>${h(job.title)}</strong><small>${h(job.company)} · ${h(job.location || "Location not listed")} · ${h(payLabel(job.pay)||"Pay unlisted")} · ${job.postedAt ? h(dateLabel(job.postedAt)) : "Posting date unavailable"}</small></div>
        ${saved ? '<span class="chip fit">Saved</span>' : action("Review", "import", "plus", "", index)}</div>`;
   }).join("")}`;
 }
@@ -609,7 +646,7 @@ function profile() {
             <label class="field">Application email<input type="email" name="sender" maxlength="254" autocomplete="email" placeholder="you@example.com" value="${h(p.sender)}"></label>
           </div>
           <p class="subtle">Used for your signature and Gmail drafts. To send here, connect the same verified Gmail account in Outreach.</p>
-          <label class="checkbox-label"><input type="checkbox" name="autoMatch"${p.autoMatch ? " checked" : ""}> Find jobs and prepare matches automatically after a résumé upload</label>
+          <label class="checkbox-label"><input type="checkbox" name="autoMatch"${p.autoMatch!==false ? " checked" : ""}> Find jobs and prepare matches automatically after a résumé upload</label>
           <p class="subtle">Uses public feeds and your saved location. Only role terms and search filters are sent. You choose which applications to keep.</p>
           <details class="source-picker"><summary>Optional career preferences</summary>
           <div class="form-grid">
@@ -785,6 +822,7 @@ async function saveProfile(form) {
   error.textContent = "";
   const resume = form.elements.resume.files[0];
   const { removeResume, ...profile } = formValues(form);
+  profile.autoMatch=form.elements.autoMatch.checked;
   let attachment = state.attachment;
   let extractionMissed = false;
   if (resume) {
@@ -804,7 +842,11 @@ async function saveProfile(form) {
         headers: { "Content-Type": "application/octet-stream", "X-Resume-Type": /\.pdf$/i.test(resume.name) ? "pdf" : "docx" },
         body: resume, signal: AbortSignal.timeout(15000),
       });
-      if (text) profile.resumeText = text;
+      if (text) {
+        profile.resumeText = text;
+        profile.name ||= resumeName(text);
+        profile.sender ||= gmail.email || findEmails(text)[0] || "";
+      }
       else extractionMissed = true;
     } catch {
       extractionMissed = true;
@@ -1527,6 +1569,15 @@ document.addEventListener("change", event => {
 document.addEventListener("submit", async event => {
   const form = event.target;
   event.preventDefault();
+  if (form.classList.contains("refine-results")) {
+    filters=event.submitter?.value==="reset" ? {} : formValues(form);
+    try { localStorage.setItem("shortlist-results-v1",JSON.stringify(filters)); }
+    catch { notify("Preferences apply to this tab only."); }
+    const inQueue=dialog.contains(form);
+    refreshSearchViews();
+    if (inQueue) openMatches();
+    return;
+  }
   if (form.id === "match-setup") await searchFromResume(form);
   if (form.id === "match-queue") saveApplications(form);
   if (form.id === "discovery-form") await runDiscovery(form);
@@ -1564,7 +1615,7 @@ if (connectedOnReturn) {
   if (!state.profile.sender) save({profile:{...state.profile,sender:gmail.email}});
   notify(senderMatches(gmail.email) ? "Gmail connected for this tab." : "Sender mismatch. Check My profile before sending.");
 }
-if (authError) notify(authError);
+if (authError) notice.textContent=authError;
 render();
 const initialSearchRestore = restoreSearches();
 if (page === "overview" || page === "discover") loadRecentListings();
@@ -1701,11 +1752,12 @@ function senderMatches(email) {
 function contactNote(job,draft) {
   const source=contactFor(job);
   const matched=source && source.email===draft.email?.toLowerCase();
-  const label=matched ? (source.direct ? "Email application · tracked as Applied after Gmail confirms sending" : "Recruiting contact · outreach only")
+  const label=matched ? (source.direct ? "Email application · tracked as Applied after Gmail confirms sending" : source.kind+" · outreach only")
     : draft.email ? "Manually entered address · verify before sending" : "Apply on the employer site or add a published address";
   return `<small class="match-note">${job.checkRegion?"Verify regional eligibility first. ":""}${h(label)}${matched ? `<br>Posting excerpt · ${h(source.evidence)}` : ""}</small>`;
 }
 
+const resumeSources=["HN · Who is hiring?","LinkedIn","Internshala","Unstop","MyInternships.in","AICTE Internship Portal","Company career sites"];
 function matchSetup() {
   if (discoveryRequest) return notify("A search is already in progress.");
   const roles=suggestedRoles(state.profile);
@@ -1717,10 +1769,10 @@ function matchSetup() {
       <label class="field">Location<input name="place" maxlength="80" value="${h(state.profile.location?.split(",")[0] || discovery.place || "India")}"></label>
       <label class="field">Opportunity type<select name="type">${options(roleTypes, discovery.type)}</select></label>
       <label class="field">Work mode<select name="mode">${options(workModes,discovery.mode)}</select></label>
-      <label class="field">Posted within<select name="days"><option value="7">7 days</option><option value="31" selected>31 days</option><option value="1">1 day</option></select></label>
+      <label class="field">Posted within<select name="days">${[31,7,1].map(n=>`<option value="${n}"${discovery.resumeSearch && discovery.days===n?" selected":""}>${n} days</option>`).join("")}</select></label>
     </div>
-    <label class="checkbox-label"><input type="checkbox" name="includeRemote" checked> Include remote HN posts outside my region for manual eligibility checks</label>
-    <label class="checkbox-label"><input type="checkbox" name="junior" checked> Prioritize early careers and hide senior titles</label>
+    <label class="checkbox-label"><input type="checkbox" name="includeRemote"${discovery.includeRemote===false?"":" checked"}> Include remote HN posts outside my region for manual eligibility checks</label>
+    <label class="checkbox-label"><input type="checkbox" name="junior"${discovery.junior===false?"":" checked"}> Prioritize early careers and hide senior titles</label>
     <p class="subtle">Search up to 100 live results across available public feeds. Includes undated listings. Check eligibility and deadlines before applying.</p>
     <button class="button primary" type="submit">Find matches & prepare drafts</button>
     <p role="alert" class="form-error"></p>
@@ -1735,10 +1787,11 @@ async function searchFromResume(form) {
     form.querySelector(".form-error").textContent=`Choose 1 to ${maxSearchRoles} roles.`;
     return;
   }
-  const criteria={...defaultSearch, keywords:roles.join(", "), type:values.type, place:values.place || "India",
+  const criteria={...discovery, keywords:roles.join(", "), type:values.type, place:values.place || "India",
     mode:values.mode, days:Number(values.days), junior:!!values.junior, publicOnly:true,
     resumeSearch:true, includeRemote:!!values.includeRemote, includeRelated:false, includeUndated:true,
-    sources:["HN · Who is hiring?","LinkedIn","Internshala","Unstop","MyInternships.in","AICTE Internship Portal","Company career sites"]};
+    sources:resumeSources.filter(source=>discovery.sources.includes(source))};
+  if (!criteria.sources.length) criteria.sources=resumeSources;
   saveSearchPreferences(criteria);
   dialog.close();
   route("discover");
@@ -1752,13 +1805,14 @@ function openMatches(savedOnly=false) {
   const profile=activeProfile();
   profile.skills=[...new Set([...(profile.skills||"").split(","),...identifyRoles(profile.resumeText||"").skills])].join(", ");
   const criteria=searchSnapshot?.criteria || {};
-  const rows=savedOnly ? state.jobs.filter(job=>job.stage==="Saved" && !state.drafts[job.id] &&
+  const candidates=savedOnly ? state.jobs.filter(job=>job.stage==="Saved" && !state.drafts[job.id] &&
     !["Sent","Replied"].includes(job.outreach) && !["sent","unconfirmed"].includes(job.mailStatus))
     .map(job=>({job,contact:contactFor(job),fit:analyze(job,profile)}))
     : rankMatches(searchSnapshot.result.jobs,{...profile,roles:criteria.keywords||profile.roles},state.jobs,criteria.junior);
+  const rows=savedOnly ? candidates : refine(candidates,filters);
   queueRows=rows.map(row=>({...row, draft:applicationDraft(row.job,profile,state.attachment,row.contact)}));
   const ready=queueRows.filter(r=>r.draft.email).length;
-  showDialog(savedOnly ? "Prepare saved roles" : "Your résumé matches",`<form id="match-queue" class="form-stack">
+  showDialog(savedOnly ? "Prepare saved roles" : "Your résumé matches",`${savedOnly?"":refinementPanel()}<form id="match-queue" class="form-stack">
     <p><strong>${rows.length} new roles</strong> · ${ready} with an email · ${rows.length-ready} requiring a contact or form</p>
     <p class="subtle">Check eligibility, deadlines, special subject lines and requested attachments against the original posting. Published addresses are unverified.</p>
     <p class="subtle">For company forms, use the <a href="https://github.com/Kidrah-kun/Shortlist/releases/latest" target="_blank" rel="noopener noreferrer">Chrome extension</a> to fill your contact details.</p>
@@ -1774,7 +1828,7 @@ function openMatches(savedOnly=false) {
         <label class="batch-item"><input name="roles" type="checkbox" value="${index}" ${index<5 && !job.checkRegion ? "checked" : ""}>
           <span><strong>${h(job.title)}</strong><small class="muted">${h([job.company,job.location,job.source].filter(Boolean).join(" · "))}</small></span>
         </label>
-        <p class="subtle">${h(fit.matched.length ? "Matched · "+fit.matched.slice(0,6).join(", ") : "Title match · check requirements")} · ${job.postedAt ? h(dateLabel(job.postedAt)) : "Date unverified"}</p>
+        <p class="subtle">${h(fit.matched.length ? "Fit "+fit.score+"/100 · "+fit.matched.slice(0,6).join(", ") : "Title match · check requirements")} · ${h(payLabel(job.pay)||"Pay unlisted")} · ${job.postedAt ? h(dateLabel(job.postedAt)) : "Date unverified"}</p>
         <p class="queue-address">${h(draft.email || "Employer form or manual contact")}</p>
         ${contactNote(job,draft)}
         <details><summary>Preview draft</summary><h3>${h(draft.subject)}</h3><p class="detail-text">${h(draft.body)}</p></details>
@@ -1807,6 +1861,13 @@ function saveApplications(form) {
   if (!save({jobs:[...additions,...state.jobs],drafts}))
     return form.querySelector(".form-error").textContent="Browser storage is full. Try fewer roles.";
   sendJobs.clear();
+  const recipients=new Set();
+  for (const [id,draft] of Object.entries(drafts)) {
+    if (!selection.some(row=>row.draft===draft && !row.job.checkRegion) || !draft.email ||
+        recipients.has(draft.email.toLowerCase()) || sendJobs.size>=sendLimit) continue;
+    sendJobs.add(id);
+    recipients.add(draft.email.toLowerCase());
+  }
   queueRows=[];
   dialog.close();
   if (page==="outreach") render();

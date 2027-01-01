@@ -187,3 +187,29 @@ test("draft includes a relevant résumé line without copying private contact te
   assert.match(result.body,/I built a React dashboard/);
   assert.ok(!result.body.includes("test@example.test"));
 });
+
+import {refine,resumeName} from "./applications.js";
+test("résumé names and published recruiter inquiries stay separate from direct applications",()=>{
+  assert.equal(resumeName("Alex Smith | alex@example.test"),"Alex Smith");
+  assert.equal(resumeName("Software Engineer"),"");
+  const job={title:"React Intern",company:"Studio",description:"Technical recruiter Jane Doe: jane@example.test"};
+  assert.equal(contactFor(job).kind,"Recruiter");
+  const draft=applicationDraft(job,{name:"Test Person",skills:"React"},true);
+  assert.match(draft.subject,/Inquiry/);
+  assert.equal(emailApplication(job,draft),false);
+  assert.equal(contactFor({...job,description:"No unsolicited email. HR manager Jane: jane@example.test"}),null);
+  assert.equal(contactFor({...job,description:"Recruiter Jane: jane@example.test. Recruiter Sam: sam@example.test."}),null);
+});
+
+test("result preferences combine contact, region, seniority, skills, age, pay and company filters",()=>{
+  const job={company:"Studio",title:"React Intern",description:"TypeScript",location:"Delhi",postedAt:"2026-01-01",mode:"Hybrid",pay:{currency:"INR",period:"year",min:240000}};
+  const a={job,fit:{score:45},contact:{kind:"Recruiter"}};
+  const b={job:{...job,title:"Senior Consultant",pay:null,postedAt:"",checkRegion:true},fit:{score:75}};
+  const rows=[b,a];
+  for(const filters of [{channel:"Recruiter or HR"},{level:"Early career"},{excluded:"senior"},{knownPay:true,pay:20000},{regional:true},{dated:true},{required:"react,typescript",places:"delhi",companies:"studio"},{sort:"Highest INR pay",type:"Internship"}])
+    assert.deepEqual(refine(rows,filters),[a]);
+  assert.deepEqual(refine(rows,{blocked:"studio"}),[]);
+  assert.deepEqual(refine(rows,{fit:60}),[b]);
+  assert.deepEqual(refine(rows,{sort:"Recruiters first"}),[a,b]);
+  assert.deepEqual(refine(rows,{days:"7",dated:true},Date.parse("2026-01-10")),[]);
+});

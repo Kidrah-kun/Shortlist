@@ -38,7 +38,7 @@ export async function extract(file) {
       for (let i = 1; i <= Math.min(doc.numPages, 30) && text.length < 16000; i++) {
         const page = await doc.getPage(i);
         const content = await page.getTextContent();
-        text += content.items.map(item => item.str || "").join(" ") + "\n";
+        text += content.items.map(item => (item.str || "") + (item.hasEOL ? "\n" : "")).join(" ") + "\n";
         page.cleanup();
       }
     } finally { await task.destroy(); }

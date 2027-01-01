@@ -20,9 +20,9 @@ Search public job sources, compare roles with your résumé, track applications 
 
 ## From résumé to applications
 
-1. In **My profile**, enter your name and application email. Add project highlights under career preferences. Choose automatic matching before uploading a résumé, or open **Match my résumé** to edit the suggested search.
+1. Choose **Continue with Google** or explore as a guest. Upload a PDF or DOCX in **My profile**. Automatic matching starts by default. Check the suggested name, sending address and skills before sending. You can edit these fields and rerun **Match my résumé**.
 2. The local matcher searches up to eight terms across available public feeds and presents up to 100 results. HN employer posts include original links. Remote entries outside your region require manual eligibility checks. Coverage varies and listings can expire.
-3. Review matches, excerpts and company-specific drafts. Choose up to 25 to save. **Outreach → Draft for saved roles** also works on pasted listings and leaves existing drafts alone.
+3. Choose **Refine results** to sort by fit, date, INR pay or contact type. Filter by title level, contract type, location, mode, source, skills, companies, age, compensation and regional flags. Filters persist in this browser. Review posting excerpts and save up to 25 drafts. Recruiter inquiries stay separate from direct applications.
 4. Choose **Select email applications** for listings with direct submission instructions. Check each address, subject, résumé and body. **Review selected emails** shows the exact batch. Confirm once to send through a connected Gmail account. Only explicit email applications advance from Saved to Applied on confirmed delivery. A sent message does not establish employer acceptance.
 5. For employer forms, [download the extension](https://github.com/Kidrah-kun/Shortlist/releases/latest), unpack it and use Load unpacked in Chrome developer mode. Click its toolbar icon on a trusted employer page. **Fill application on this page** saves the entered contact details locally and fills compatible empty fields. Review all answers and submit on the employer website. **Forget saved details** clears the extension profile.
 
@@ -37,7 +37,7 @@ The extension has access to the active tab on click. Save listing includes up to
 - **Discover** runs on Vercel Functions. It queries public job feeds and reports unavailable sources. Some sites require a provider key or block automated requests. Company board search also works directly with Greenhouse.
 - **My profile** reads PDF and DOCX files in the browser. Paste text for scanned PDFs. Skill matching works without a model key.
 - **AI and search providers** are optional. Enter your own keys under My profile. They remain in tab memory until reload. Requests send the relevant keys and inputs through the API to the provider. Provider quotas and charges may apply. No shared provider account is configured.
-- **Outreach** can export .eml files or open Gmail. To send directly, enable the Gmail API for a Google Web OAuth client, add your Google account to the test audience if needed, and authorize the JavaScript origin `https://shortlist-three-pi.vercel.app`. Enter only the client ID, then grant the sending permission. The browser talks directly to Google. Review each batch before confirming. Check Sent manually after any uncertain delivery.
+- **Outreach** supports Gmail for approved testers on the hosted site. Sign-in requests email identification and Gmail sending permission. Google returns to the production origin, where Shortlist checks the request state and clears the URL fragment. The access token lives in tab memory. Reconnect after reload or expiry. **Test delivery** sends one attachment-free message to the connected account after confirmation. Check Sent before retrying uncertain deliveries. Other users can export .eml files or choose **Use another OAuth client** with the Gmail API enabled and this site registered as a JavaScript origin. Never enter a client secret in the hosted app.
 
 ## Server and tests
 
