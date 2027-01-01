@@ -4,7 +4,7 @@ const providers = ["groq", "gemini", "brave"];
 const keys = new Map();
 let account;
 // Public web identifier. Only the registered production origin uses this client.
-const productionClient = location.origin === "https://shortlist-three-pi.vercel.app"
+const productionClient = globalThis.location?.origin === "https://shortlist-three-pi.vercel.app"
   ? "536495197353-d0obannmrguojsue9t93vr5hs7f3ku3l.apps.googleusercontent.com" : "";
 let clientId = productionClient;
 if (productionClient) loadGoogle();
