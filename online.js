@@ -108,17 +108,23 @@ async function verifyAccount(reply,nonce) {
   const token = reply.access_token;
   let user;
   if (nonce && reply.id_token) {
-    // Only the signed identity assertion goes to Shortlist. Bind it to this
-    // tab's exact access token via the OpenID Connect at_hash claim.
-    const response = await fetch("/api/identity", {method:"POST", redirect:"error",
-      headers:{"Content-Type":"application/json"}, body:JSON.stringify({credential:reply.id_token}),
-      signal:AbortSignal.timeout(18000)});
-    if (!response.ok) throw Error("Shortlist could not verify Google sign-in. Please reconnect.");
-    user = await response.json();
+    const [{jwtVerify},{createLocalJWKSet}] = await Promise.all([
+      import("./jose/jwt/verify.js"), import("./jose/jwks/local.js")
+    ]).catch(()=>{throw Error("Sign-in verification could not load. Refresh Shortlist.");});
+    const keys = await fetch("/api/google-keys",{credentials:"omit",redirect:"error",signal:AbortSignal.timeout(15000)})
+      .then(r=>r.ok ? r.json() : Promise.reject())
+      .catch(()=>{throw Error("Google signing keys are unreachable. Check the network and reconnect.");});
+    try {
+      ({payload:user}=await jwtVerify(reply.id_token,createLocalJWKSet(keys),{
+        audience:productionClient,issuer:["https://accounts.google.com","accounts.google.com"],
+        algorithms:["RS256"],requiredClaims:["exp","iat","sub","nonce","at_hash"],maxTokenAge:600,clockTolerance:30
+      }));
+    } catch { throw Error("Google signature or expiry check failed. Check your device clock and reconnect."); }
     const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token));
     const hash = btoa(String.fromCharCode(...new Uint8Array(digest,0,16))).replaceAll("+","-").replaceAll("/","_").replace(/=+$/, "");
     if (user.nonce!==nonce || user.at_hash!==hash) throw Error("Mismatched Google authorization. Sign in again.");
   } else {
+    if (nonce) throw Error("Google did not return a signed identity. Please reconnect.");
     const res = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
       headers:{Authorization:"Bearer "+token},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(12000)});
     if (!res.ok) throw Error("Unable to confirm the Gmail address.");

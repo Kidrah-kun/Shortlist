@@ -214,7 +214,15 @@ test("result preferences combine contact, region, seniority, skills, age, pay an
   assert.deepEqual(refine(rows,{days:"7",dated:true},Date.parse("2026-01-10")),[]);
 });
 
-test("Google sender verification rejects missing and oversized assertions",async()=>{
-  const {identity}=await import("./sync.mjs");
-  for (const credential of [undefined,"x".repeat(9000)]) await assert.rejects(identity({credential}),/Invalid sign-in/);
+test("public Google keys endpoint uses only Google's fixed URL and forwards no cookies",async t=>{
+  const {default:keys}=await import("./api/google-keys.js");
+  const res={status(code){this.code=code;return this},end(){},json(data){return data},setHeader(){}};
+  t.mock.method(globalThis,"fetch",async(url,options)=>{
+    assert.equal(url,"https://www.googleapis.com/oauth2/v3/certs");
+    assert.equal(options.headers,undefined);
+    return Response.json({keys:[{kid:"test"}]});
+  });
+  await keys({method:"POST"},res);
+  assert.equal(res.code,405);
+  assert.deepEqual(await keys({method:"GET",headers:{cookie:"fixture"}},res),{keys:[{kid:"test"}]});
 });

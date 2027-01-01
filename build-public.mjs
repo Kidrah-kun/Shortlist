@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 
 // Only browser assets belong in the public deployment.
 await mkdir("dist/assets", { recursive: true });
@@ -18,3 +18,6 @@ for (const [source, filename] of [
   ["node_modules/fflate/LICENSE","fflate-license.txt"],
   ["node_modules/pdfjs-dist/LICENSE","pdfjs-license.txt"],
 ]) await copyFile(source, "dist/" + filename);
+
+await cp("node_modules/jose/dist/webapi", "dist/jose", {recursive:true});
+await copyFile("node_modules/jose/LICENSE.md", "dist/jose/LICENSE.md");

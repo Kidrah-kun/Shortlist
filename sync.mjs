@@ -40,14 +40,3 @@ export async function snapshot(db,user,jobs,version) {
   if (!result.rowCount) throw new RequestError("Newer snapshot exists. Sign in again to review.",409);
   return result.rows[0];
 }
-
-export async function identity({credential}) {
-  const audience = "536495197353-d0obannmrguojsue9t93vr5hs7f3ku3l.apps.googleusercontent.com";
-  if (typeof credential !== "string" || credential.length > 8192) throw new RequestError("Invalid sign-in",400);
-  try {
-    const ticket = await client.verifyIdToken({idToken:credential,audience});
-    const {email,email_verified,nonce,at_hash} = ticket.getPayload();
-    if (email && email_verified === true && nonce && at_hash) return {email,email_verified,nonce,at_hash};
-  } catch { /* Never log tokens or verification exceptions. */ }
-  throw new RequestError("Google identity verification failed",401);
-}
