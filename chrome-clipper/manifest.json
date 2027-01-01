@@ -1,1 +1,8 @@
-{"manifest_version":3,"name":"Save to Shortlist","version":"1.0","permissions":["activeTab"],"action":{"default_title":"Review this page in Shortlist"},"background":{"service_worker":"clip.js"}}
+{
+  "manifest_version": 3,
+  "name": "Shortlist · Save and apply",
+  "version": "1.1.0",
+  "description": "Capture a listing or fill visible applicant contact fields on the current page.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "action": {"default_title":"Shortlist","default_popup":"popup.html"}
+}

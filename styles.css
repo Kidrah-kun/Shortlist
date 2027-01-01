@@ -293,3 +293,22 @@ dialog::backdrop { background: #000b; }
   .feature-card { min-height: 189px; padding: 12px; }
   .feature-art { height: 65px; }
 }
+
+.match-panel { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:14px; border-left:3px solid var(--accent); }
+.match-panel > div:first-child { flex:1 1 310px; }
+.match-panel .subtle { margin-top:5px; }
+.queue-list { display:grid; gap:12px; max-height:48dvh; overflow:auto; overscroll-behavior:contain; }
+.queue-item { padding:13px; border-radius:12px; border:1px solid var(--line); background:var(--raised); min-width:0; display:grid; gap:8px; overflow-wrap:anywhere; }
+.queue-item .batch-item { padding-top:0; cursor:pointer; }
+.queue-item summary { cursor:pointer; color:var(--violet); }
+.queue-item h3 { margin:12px 0; font-size:14px; }
+.queue-item .button { justify-self:start; }
+.queue-address { color:var(--green); font-weight:700; }
+.match-note { display:block; font-size:12px; color:var(--muted); white-space:normal; overflow-wrap:anywhere; }
+.job-name .match-note { white-space:normal; max-height:6em; overflow:auto; }
+@media(max-width:600px){
+  .search-result:has(.match-note) { flex-wrap:wrap; }
+  .search-result:has(.match-note) .job-name { flex-basis:78%; }
+  #match-queue .queue-list { max-height:none; overflow:visible; }
+  #match-queue .queue-item { grid-template-columns:minmax(0,1fr); }
+}

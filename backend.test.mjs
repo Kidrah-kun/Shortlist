@@ -132,3 +132,58 @@ test("local transfer excludes private fields and merges only new roles",()=>{
   assert.throws(()=>readPipeline(pipelineFile([role,{...role,stage:"Invalid"}]),[]));
   assert.throws(()=>readPipeline("{}",[]));
 });
+
+import {applicationDraft,contactFor,emailApplication,rankMatches,suggestedRoles} from "./applications.js";
+const applicant={name:"Test Person",sender:"person@example.test",skills:"React, JavaScript",resumeText:"React JavaScript Git SQL Node.js",evidence:"I built a React project."};
+const role={title:"Frontend Developer",company:"Example",description:"React. Send your CV to hiring@example.test.",url:"https://example.test/job"};
+test("role suggestions and fit stay local and discard duplicate, senior and saved listings",()=>{
+  assert.ok(suggestedRoles(applicant).includes("Full Stack Developer"));
+  const senior={...role,title:"Senior Frontend Developer",url:role.url+"2"};
+  assert.equal(rankMatches([role,role,senior],applicant,[],true).length,1);
+  assert.equal(rankMatches([role],applicant,[role],true).length,0);
+});
+test("address extraction distinguishes application instructions, generic outreach, and unsafe or ambiguous contacts",()=>{
+  const draft=applicationDraft(role,applicant,true);
+  assert.ok(emailApplication(role,draft));
+  assert.match(draft.body,/React project/);
+  assert.match(draft.body,/Example/);
+  assert.match(draft.body,/attached/);
+  assert.equal(draft.email,"hiring@example.test");
+  assert.equal(emailApplication(role,{email:"someone@example.test"}),false);
+  assert.equal(contactFor({description:"Careers team: careers@example.test"}).direct,false);
+  assert.equal(contactFor({description:"Application contact: alex@example.test"}).direct,true);
+  for(const description of ["Do not email jobs@example.test","For accommodations contact hr@example.test",
+     "Apply via email: support@example.test","hr@example.test and jobs@example.test","Contact: hello@example.test",
+     "Send CV to no-reply@example.test"]) assert.equal(contactFor({description}),null,description);
+});
+test("structured public application contact stays tied to the source listing",async t=>{
+  const postedAt=new Date().toISOString();
+  t.mock.method(globalThis,"fetch",async url=>{
+    if(String(url).includes("seeMoreJobPostings")) return new Response(`<div class="base-search-card"><a class="base-card__full-link" href="https://www.linkedin.com/jobs/view/example-123"></a><h3 class="base-search-card__title">Frontend Developer</h3><h4 class="base-search-card__subtitle">Example</h4><time datetime="${postedAt}"></time></div>`);
+    return new Response(`<script type="application/ld+json">${JSON.stringify({"@type":"JobPosting",description:"React",datePosted:postedAt,applicationContact:{email:"alex@example.test"}})}</script>`);
+  });
+  const [code,result]=await request("discover",{sources:["LinkedIn"],publicOnly:true,keywords:"Frontend Developer",resumeSearch:true});
+  assert.equal(code,200);
+  assert.equal(contactFor(result.jobs[0]).email,"alex@example.test");
+});
+
+import { hiringPosts,hiringSource } from "./hiring.mjs";
+import {plainHTML} from "./services.mjs";
+test("employer feed keeps direct posts, filters replies and flags out-of-region remote roles",async()=>{
+  const read=async url=>url.includes("author_whoishiring")
+    ? {hits:[{title:"Ask HN: Who is hiring? (May)",objectID:"80"}]}
+    : {hits:["80","90"].map(parent_id=>({objectID:"91",parent_id,created_at:new Date().toISOString(),
+      comment_text:"Test Studio | Frontend Developer | Remote (Europe)<p>Build React interfaces.<p>To apply, email sam@example.test"}))};
+  const opts={roles:["Frontend Developer"],place:"India",now:Date.now(),days:7};
+  assert.equal((await hiringPosts(read,plainHTML,opts)).length,0);
+  const items=await hiringPosts(read,plainHTML,{...opts,remote:true});
+  assert.equal(items.length,1);
+  assert.equal(items[0].source,hiringSource);
+  assert.equal(items[0].checkRegion,true);
+  assert.equal(contactFor(items[0]).direct,true);
+});
+test("draft includes a relevant résumé line without copying private contact text",()=>{
+  const result=applicationDraft(role,{...applicant,evidence:"",resumeText:"Built tooling using React for test@example.test\nBuilt a React dashboard for the student council."},null);
+  assert.match(result.body,/I built a React dashboard/);
+  assert.ok(!result.body.includes("test@example.test"));
+});

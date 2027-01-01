@@ -1,4 +1,5 @@
 export const portals = [
+  ["HN · Who is hiring?", "news.ycombinator.com", "/submitted?id=whoishiring", /^\/item$/],
   ["LinkedIn", "linkedin.com", "/jobs", /\/jobs\/view\//],
   ["Internshala", "internshala.com", "/internships/", /\/(?:internship\/detail|job\/detail|fresher-job\/detail)\//],
   ["Unstop", "unstop.com", "/internships", /\/(?:internships|jobs)\/[^/]+-\d+\/?$/],

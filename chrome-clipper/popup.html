@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Shortlist</title>
+<style>
+*{box-sizing:border-box}body{width:330px;margin:0;padding:18px;background:#141415;color:#fafafa;font:14px/1.45 system-ui}
+h1{font-size:23px;letter-spacing:-1px;margin:0 0 10px}span{color:#ff805f}form{display:grid;gap:10px}
+input,button{display:block;background:#212124;color:inherit;width:100%;border:1px solid #45454a;border-radius:8px;padding:9px;font:inherit}
+button{font-weight:650;cursor:pointer}button:hover{border-color:#ff805f}button.primary{background:#ff754e;color:#121212}
+p,label{color:#cdccd1;font-size:12px}input{margin-top:4px;color:white}#status{color:#83e6cb;overflow-wrap:anywhere}
+</style>
+<h1>shortlist<span>.</span></h1>
+<button id="clip">Save listing to Shortlist</button>
+<p>Transfers the page title, clean link and up to 4,000 selected characters. Select the job description first to include recruiting instructions.</p>
+<form id="applicant">
+<label>Full name<input name="name" autocomplete="name" maxlength="100" required></label>
+<label>Email<input name="email" type="email" autocomplete="email" required maxlength="254"></label>
+<label>Phone (optional)<input type="tel" name="phone" maxlength="30"></label>
+<label>LinkedIn (optional)<input type="url" name="linkedin" placeholder="https://…" maxlength="350" pattern="https://.+"></label>
+<label>Portfolio (optional)<input type="url" name="portfolio" placeholder="https://…" maxlength="350" pattern="https://.+"></label>
+<button class="primary">Fill application on this page</button>
+<button type="button" id="clear">Forget saved details</button>
+</form>
+<p>Details stay in this extension on this device. Only fill a trusted employer page. The page can read filled values. Review required fields and submit on the site.</p>
+<p id="status" role="status"></p>
+<script type="module" src="clip.js"></script>
+</html>

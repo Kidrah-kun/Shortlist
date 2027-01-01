@@ -11,6 +11,7 @@ import { changeKeys, environmentKey, keysStatus, storedKeys } from "./provider-k
 const exec = promisify(execFile);
 const port = Number(process.env.PORT || 8080);
 const staticFiles = {
+  "/applications.js": ["applications.js", "text/javascript"],
   "/search-cache.js": ["search-cache.js", "text/javascript"],
   "/assets/briefcase.webp": ["assets/briefcase.webp", "image/webp"],
   "/assets/search.webp": ["assets/search.webp", "image/webp"],

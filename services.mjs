@@ -1,3 +1,5 @@
+import { hiringPosts, hiringSource } from "./hiring.mjs";
+import { contactFor } from "./applications.js";
 import { fromHtml } from "hast-util-from-html";
 import { select, selectAll } from "hast-util-select";
 import { toString as nodeText } from "hast-util-to-string";
@@ -240,15 +242,25 @@ async function inspectListing(row) {
       await reader.cancel();
     }
     const posting = postingFromHTML(html);
-    if (!posting) return row;
+    if (!posting) {
+      const doc = fromHtml(html);
+      const section = select(".show-more-less-html__markup, .job-description, [itemprop=description], #job-description",doc);
+      return section ? {...row,description:nodeText(section).trim().slice(0,27000) || row.description} : row;
+    }
     const jobLocation = [posting.jobLocation].flat().map(item =>
       [item?.address?.addressLocality, item?.address?.addressRegion, item?.address?.addressCountry].filter(part => typeof part === "string").join(", "),
     ).filter(Boolean).join(" / ");
+    let description = plainHTML(posting.description) || row.description || "";
+    for (const contact of [posting.applicationContact].flat()) {
+      const address = text(contact?.email,254).replace(/^mailto:/i,"");
+      if (/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(address) && !description.includes(address))
+        description += "\nApplication contact: "+address;
+    }
     return {
       ...row, title: text(plainHTML(posting.title), 250) || row.title, company: text(plainHTML(posting.hiringOrganization?.name), 160) || row.company,
       location: jobLocation || row.location || (posting.jobLocationType === "TELECOMMUTE" ? "Remote" : ""),
       mode: workMode(posting.jobLocationType) || row.mode || workMode(jobLocation),
-      description: plainHTML(posting.description) || row.description, postedAt: text(posting.datePosted) || row.postedAt,
+      description, postedAt: text(posting.datePosted) || row.postedAt,
       pay: payFromPosting(posting.baseSalary) || row.pay,
       closed: Date.parse(posting.validThrough) < Date.now(), employmentType: [posting.employmentType].flat().join(" ") || row.employmentType,
     };
@@ -542,6 +554,15 @@ async function search(input) {
     messages.push(error.message);
     return [];
   }));
+  if (coverage.has(hiringSource)) {
+    tasks.push(hiringPosts(upstream,plainHTML,{roles,place,now,days,remote:input.includeRemote===true}).then(rows=>{
+      coverage.get(hiringSource).status="Employer posts searched";
+      return rows;
+    }).catch(()=>{
+      coverage.get(hiringSource).status="Public source unavailable";
+      return [];
+    }));
+  }
   const aicte = selected.some(([name]) => name === "AICTE Internship Portal");
   if (aicte && (type === "Any" || type === "Internship")) {
     tasks.push(Promise.allSettled((roles.length ? roles : [""]).map(role => aicteSearch(role, place, days, now, mode))).then(feeds => {
@@ -570,7 +591,7 @@ async function search(input) {
     return results;
   })).then(rows => rows.flat());
   tasks.push(publicJobs);
-  const indexedPortals = selected.filter(([name]) => !["AICTE Internship Portal", ...Object.keys(publicSources)].includes(name));
+  const indexedPortals = selected.filter(([name]) => ![hiringSource,"AICTE Internship Portal", ...Object.keys(publicSources)].includes(name));
   if (brave || google) {
     await publicJobs;
     indexedPortals.push(...livePortals.filter(([name]) => coverage.get(name).status === "Public source unavailable"));
@@ -616,7 +637,7 @@ async function search(input) {
   }
   const collected = (await Promise.all(tasks)).flat();
   const unique = [...new Map(collected.reverse().map(row => [row.url, row])).values()];
-  const indexed = selected.flatMap(([name]) => unique.filter(row => !row.checked && row.source === name).slice(0, 12));
+  const indexed = selected.flatMap(([name]) => unique.filter(row => (!row.checked || (input.resumeSearch === true && !row.description && validateListing(row.url,sources.get(name)))) && row.source === name).slice(0, 12));
   const indexedURLs = new Set(indexed.map(row => row.url));
   const checked = [];
   for (let index = 0; index < Math.min(indexed.length, 60); index += 20) {
@@ -657,6 +678,13 @@ async function search(input) {
     if (!firstFromEachSource.has(job.source)) firstFromEachSource.set(job.source, job);
   }
   const featured = new Set(firstFromEachSource.values());
+  // Preserve contact-bearing postings before the 100-result response cutoff.
+  if (input.resumeSearch === true) {
+    for (const row of results) {
+      if (featured.size>=30) break;
+      if (contactFor(row)) featured.add(row);
+    }
+  }
   const kept = new Set([...featured, ...results.filter(job => !featured.has(job)).slice(0, 100 - featured.size)]);
   const visible = results.filter(job => kept.has(job));
   return { jobs: visible, undated, belowPay, unknownPay, relatedRoles, warnings: [...new Set(messages)], suggestions, coverage: [...coverage.values()] };

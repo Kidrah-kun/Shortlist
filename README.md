@@ -18,6 +18,20 @@ No login or provider key is needed for public listings, local résumé matching,
 
 Search public job sources, compare roles with your résumé, track applications and export drafts without an account. Applications, drafts and résumés persist in the current browser. Avoid shared devices.
 
+## From résumé to applications
+
+1. In **My profile**, enter your name and application email. Add project highlights under career preferences. Choose automatic matching before uploading a résumé, or open **Match my résumé** to edit the suggested search.
+2. The local matcher searches up to eight terms across available public feeds and presents up to 100 results. HN employer posts include original links. Remote entries outside your region require manual eligibility checks. Coverage varies and listings can expire.
+3. Review matches, excerpts and company-specific drafts. Choose up to 25 to save. **Outreach → Draft for saved roles** also works on pasted listings and leaves existing drafts alone.
+4. Choose **Select email applications** for listings with direct submission instructions. Check each address, subject, résumé and body. **Review selected emails** shows the exact batch. Confirm once to send through a connected Gmail account. Only explicit email applications advance from Saved to Applied on confirmed delivery. A sent message does not establish employer acceptance.
+5. For employer forms, [download the extension](https://github.com/Kidrah-kun/Shortlist/releases/latest), unpack it and use Load unpacked in Chrome developer mode. Click its toolbar icon on a trusted employer page. **Fill application on this page** saves the entered contact details locally and fills compatible empty fields. Review all answers and submit on the employer website. **Forget saved details** clears the extension profile.
+
+### Privacy and limits
+
+Résumé matching sends role terms and search filters to the search service. Local draft preparation uses matching skills and relevant lines from the résumé or profile. Addresses come from public job descriptions and structured application contacts. They are suggestions, not identity checks. Shortlist does not guess addresses or send unattended messages. The verified Gmail account must match your application email if provided. Without OAuth, open a draft in Gmail or download an email file. Attach the résumé yourself when composing in Gmail.
+
+The extension has access to the active tab on click. Save listing includes up to 4,000 characters of selected text in a URL fragment. Avoid selecting personal information. Browser history may retain that fragment. Contact details held by the extension are separate from the web profile.
+
 ## Online workspace
 
 - **Discover** runs on Vercel Functions. It queries public job feeds and reports unavailable sources. Some sites require a provider key or block automated requests. Company board search also works directly with Greenhouse.
@@ -77,7 +91,7 @@ Prepare a batch in Outreach, review the recipients and messages, and confirm sen
 
 ## Try the workflow
 
-Load the unpacked [Chrome extension](chrome-clipper) from chrome://extensions in developer mode. Click its toolbar icon on a job page, check the title and URL, and enter the employer. The extension drops query parameters and fragments, so check links that require them. Open the saved role to export an all-day iCalendar follow-up. Discovery can check your saved filters hourly with permission while the tab stays open. Browser suspension can delay checks.
+Load the unpacked [Chrome extension](chrome-clipper) from chrome://extensions in developer mode. Select public listing text, click the extension icon and choose Save listing. Check the title and URL, then enter the employer. The extension drops query parameters and fragments, so check links that require them. Open the saved role to export an all-day iCalendar follow-up. Discovery can check your saved filters hourly with permission while the tab stays open. Browser suspension can delay checks.
 
 Role similarity uses cosine distance converted to similarity over a hand-built skill-to-role projection. It adds at most ten points. Review missing skills manually. The vocabulary is finite and the score does not predict hiring outcomes.
 
