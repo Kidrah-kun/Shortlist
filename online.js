@@ -11,7 +11,7 @@ const sendScope = "https://www.googleapis.com/auth/gmail.send";
 const pendingKey = "shortlist-google-request";
 
 export async function finishRedirect() {
-  if (!productionClient || !/^#(?:.*&)?(?:access_token|error)=/.test(location.hash)) return;
+  if (!productionClient || !/^#(?:.*&)?(?:access_token|id_token|error)=/.test(location.hash)) return;
   const reply = new URLSearchParams(location.hash.slice(1));
   history.replaceState(null, "", "/");
   const pending = JSON.parse(sessionStorage.getItem(pendingKey) || "null");
@@ -20,7 +20,7 @@ export async function finishRedirect() {
     throw Error("This Google request expired. Please sign in again.");
   if (reply.has("error") || !reply.get("scope")?.split(" ").includes(sendScope))
     throw Error("Gmail sending permission was not granted.");
-  await verifyAccount(Object.fromEntries(reply));
+  await verifyAccount(Object.fromEntries(reply), pending.nonce);
   history.replaceState(null, "", pending.outreach ? "/#outreach" : "/#profile");
   return status();
 }
@@ -77,9 +77,10 @@ export async function connect(id) {
   }
   if (productionClient && clientId === productionClient) {
     const state = crypto.randomUUID();
-    sessionStorage.setItem(pendingKey, JSON.stringify({ state, time:Date.now(), outreach:location.hash==="#outreach" }));
+    const nonce = crypto.randomUUID();
+    sessionStorage.setItem(pendingKey, JSON.stringify({ state, nonce, time:Date.now(), outreach:location.hash==="#outreach" }));
     const params = new URLSearchParams({client_id:clientId, redirect_uri:location.origin+"/",
-      response_type:"token", scope:"openid email "+sendScope, prompt:"select_account", state});
+      response_type:"token id_token", nonce, scope:"openid email "+sendScope, prompt:"select_account", state});
     location.assign("https://accounts.google.com/o/oauth2/v2/auth?"+params);
     return null;
   }
@@ -101,18 +102,29 @@ export async function connect(id) {
   return verifyAccount(reply);
 }
 
-async function verifyAccount(reply) {
+async function verifyAccount(reply,nonce) {
   if (!reply.access_token || !Number.isFinite(Number(reply.expires_in)) || Number(reply.expires_in)<=30)
     throw Error("Google session expired. Sign in again.");
   const token = reply.access_token;
-  const readIdentity = url => fetch(url, {headers:{Authorization:"Bearer "+token},
-    redirect:"error", cache:"no-store", signal:AbortSignal.timeout(12000)});
-  // Only retry read-only verification. An uncertain Gmail send must never be retried.
-  const res = await readIdentity("https://openidconnect.googleapis.com/v1/userinfo")
-    .catch(()=>readIdentity("https://www.googleapis.com/oauth2/v3/userinfo"))
-    .catch(()=>{ throw Error("Chrome could not reach Google’s identity service. Check network or site restrictions and sign in again."); });
-  const user = await res.json();
-  if (!res.ok || !user.email_verified || !user.email) throw Error("Unable to confirm the Gmail address.");
+  let user;
+  if (nonce && reply.id_token) {
+    // Only the signed identity assertion goes to Shortlist. Bind it to this
+    // tab's exact access token via the OpenID Connect at_hash claim.
+    const response = await fetch("/api/identity", {method:"POST", redirect:"error",
+      headers:{"Content-Type":"application/json"}, body:JSON.stringify({credential:reply.id_token}),
+      signal:AbortSignal.timeout(18000)});
+    if (!response.ok) throw Error("Shortlist could not verify Google sign-in. Please reconnect.");
+    user = await response.json();
+    const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(token));
+    const hash = btoa(String.fromCharCode(...new Uint8Array(digest,0,16))).replaceAll("+","-").replaceAll("/","_").replace(/=+$/, "");
+    if (user.nonce!==nonce || user.at_hash!==hash) throw Error("Mismatched Google authorization. Sign in again.");
+  } else {
+    const res = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+      headers:{Authorization:"Bearer "+token},redirect:"error",cache:"no-store",signal:AbortSignal.timeout(12000)});
+    if (!res.ok) throw Error("Unable to confirm the Gmail address.");
+    user = await res.json();
+  }
+  if (user.email_verified !== true || !user.email) throw Error("Unable to confirm the Gmail address.");
   account = { token, email:user.email, id:crypto.randomUUID(), expires:Date.now() + reply.expires_in * 1000 - 30000 };
   return status();
 }

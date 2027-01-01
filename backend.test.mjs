@@ -213,3 +213,8 @@ test("result preferences combine contact, region, seniority, skills, age, pay an
   assert.deepEqual(refine(rows,{sort:"Recruiters first"}),[a,b]);
   assert.deepEqual(refine(rows,{days:"7",dated:true},Date.parse("2026-01-10")),[]);
 });
+
+test("Google sender verification rejects missing and oversized assertions",async()=>{
+  const {identity}=await import("./sync.mjs");
+  for (const credential of [undefined,"x".repeat(9000)]) await assert.rejects(identity({credential}),/Invalid sign-in/);
+});

@@ -1,9 +1,9 @@
 import {cachedSearch} from "../preview.mjs";
-import {sync} from "../sync.mjs";
+import {sync, identity} from "../sync.mjs";
 const windows = new Map();
 import { draft, search, resumeRoles, RequestError } from "../services.mjs";
 
-const routes = { sync, discover: cachedSearch(search), draft, "resume-roles": resumeRoles };
+const routes = { identity, sync, discover: cachedSearch(search), draft, "resume-roles": resumeRoles };
 
 export default async function handle(req, res) {
   res.setHeader("Cache-Control", "private, no-store");
