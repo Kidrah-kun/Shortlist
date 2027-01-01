@@ -3,6 +3,7 @@
   "installCommand": "npm ci --ignore-scripts",
   "buildCommand": "node build-public.mjs",
   "outputDirectory": "dist",
+  "rewrites": [{"source":"/google-signing-keys.js","destination":"/api/google-keys?format=module"}],
   "headers": [
     {
       "source": "/(.*)",

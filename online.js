@@ -10,6 +10,15 @@ let clientId = productionClient;
 const sendScope = "https://www.googleapis.com/auth/gmail.send";
 const pendingKey = "shortlist-google-request";
 
+async function signingKeys() {
+  try {
+    const response=await fetch("/api/google-keys",{credentials:"omit",redirect:"error",signal:AbortSignal.timeout(8000)});
+    if (response.ok) return await response.json();
+  } catch { /* Try the JavaScript module on clients with restricted fetch. */ }
+  try { return (await import("/google-signing-keys.js")).default; }
+  catch { throw Error("Google signing keys are unreachable. Check the network and reconnect."); }
+}
+
 export async function finishRedirect() {
   if (!productionClient || !/^#(?:.*&)?(?:access_token|id_token|error)=/.test(location.hash)) return;
   const reply = new URLSearchParams(location.hash.slice(1));
@@ -76,6 +85,8 @@ export async function connect(id) {
     throw Error("Enter a Google web client ID.");
   }
   if (productionClient && clientId === productionClient) {
+    // Avoid a Google round trip if this network cannot load the verifier.
+    await signingKeys();
     const state = crypto.randomUUID();
     const nonce = crypto.randomUUID();
     sessionStorage.setItem(pendingKey, JSON.stringify({ state, nonce, time:Date.now(), outreach:location.hash==="#outreach" }));
@@ -111,11 +122,7 @@ async function verifyAccount(reply,nonce) {
     const [{jwtVerify},{createLocalJWKSet}] = await Promise.all([
       import("./jose/jwt/verify.js"), import("./jose/jwks/local.js")
     ]).catch(()=>{throw Error("Sign-in verification could not load. Refresh Shortlist.");});
-    const keys = await import("/api/google-keys", {with:{type:"json"}})
-      .then(module=>module.default)
-      .catch(()=>fetch("/api/google-keys",{credentials:"omit",redirect:"error",signal:AbortSignal.timeout(15000)})
-        .then(r=>r.ok ? r.json() : Promise.reject()))
-      .catch(()=>{throw Error("Google signing keys are unreachable. Check the network and reconnect.");});
+    const keys = await signingKeys();
     try {
       ({payload:user}=await jwtVerify(reply.id_token,createLocalJWKSet(keys),{
         audience:productionClient,issuer:["https://accounts.google.com","accounts.google.com"],
