@@ -27,6 +27,13 @@ export async function finishRedirect() {
   sessionStorage.removeItem(pendingKey);
   if (!pending?.state || reply.get("state") !== pending.state || Date.now()-pending.time>600000)
     throw Error("This Google request expired. Please sign in again.");
+  if (pending.channel) {
+    const channel=new BroadcastChannel(pending.channel);
+    channel.postMessage(Object.fromEntries(reply));
+    channel.close();
+    window.close();
+    return;
+  }
   if (reply.has("error") || !reply.get("scope")?.split(" ").includes(sendScope))
     throw Error("Gmail sending permission was not granted.");
   await verifyAccount(Object.fromEntries(reply), pending.nonce);
@@ -85,15 +92,49 @@ export async function connect(id) {
     throw Error("Enter a Google web client ID.");
   }
   if (productionClient && clientId === productionClient) {
-    // Avoid a Google round trip if this network cannot load the verifier.
-    await signingKeys();
     const state = crypto.randomUUID();
     const nonce = crypto.randomUUID();
-    sessionStorage.setItem(pendingKey, JSON.stringify({ state, nonce, time:Date.now(), outreach:location.hash==="#outreach" }));
+    const pending={state,nonce,time:Date.now(),outreach:location.hash==="#outreach"};
     const params = new URLSearchParams({client_id:clientId, redirect_uri:location.origin+"/",
       response_type:"token id_token", nonce, scope:"openid email "+sendScope, prompt:"select_account", state});
-    location.assign("https://accounts.google.com/o/oauth2/v2/auth?"+params);
-    return null;
+    const url="https://accounts.google.com/o/oauth2/v2/auth?"+params;
+    const popup=typeof BroadcastChannel==="function" && window.open("about:blank","_blank","popup,width=520,height=720");
+    if (!popup) {
+      await signingKeys();
+      sessionStorage.setItem(pendingKey, JSON.stringify(pending));
+      location.assign(url);
+      return null;
+    }
+    // Only the two tabs know this random channel. It never travels to Google.
+    pending.channel=crypto.randomUUID();
+    const channel=new BroadcastChannel(pending.channel);
+    try {
+      popup.sessionStorage.setItem(pendingKey,JSON.stringify(pending));
+      popup.opener=null;
+      await signingKeys();
+      const reply=await new Promise((resolve,reject)=>{
+        let closedAt;
+        const timer=setInterval(()=>{
+          if (popup.closed) closedAt ??= Date.now();
+          if (Date.now()-closedAt>1500 || Date.now()-pending.time>600000) {
+            clearInterval(timer);
+            reject(Error("Google sign-in closed or expired. Please reconnect."));
+          }
+        },1000);
+        channel.onmessage=({data})=>{
+          if (data?.state!==state) return;
+          clearInterval(timer);
+          resolve(data);
+        };
+        try { popup.location.replace(url); } catch (error) { clearInterval(timer); reject(error); }
+      });
+      if (reply.error || !reply.scope?.split(" ").includes(sendScope))
+        throw Error("Gmail sending permission was not granted.");
+      return await verifyAccount(reply,nonce);
+    } finally {
+      channel.close();
+      if (!popup.closed) popup.close();
+    }
   }
   const oauth = window.google?.accounts?.oauth2;
   if (!oauth) {
