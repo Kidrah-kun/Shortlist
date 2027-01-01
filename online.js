@@ -111,8 +111,10 @@ async function verifyAccount(reply,nonce) {
     const [{jwtVerify},{createLocalJWKSet}] = await Promise.all([
       import("./jose/jwt/verify.js"), import("./jose/jwks/local.js")
     ]).catch(()=>{throw Error("Sign-in verification could not load. Refresh Shortlist.");});
-    const keys = await fetch("/api/google-keys",{credentials:"omit",redirect:"error",signal:AbortSignal.timeout(15000)})
-      .then(r=>r.ok ? r.json() : Promise.reject())
+    const keys = await import("/api/google-keys", {with:{type:"json"}})
+      .then(module=>module.default)
+      .catch(()=>fetch("/api/google-keys",{credentials:"omit",redirect:"error",signal:AbortSignal.timeout(15000)})
+        .then(r=>r.ok ? r.json() : Promise.reject()))
       .catch(()=>{throw Error("Google signing keys are unreachable. Check the network and reconnect.");});
     try {
       ({payload:user}=await jwtVerify(reply.id_token,createLocalJWKSet(keys),{
