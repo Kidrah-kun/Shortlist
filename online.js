@@ -228,7 +228,7 @@ async function send({items, attachment, resumes, connectionId, limit}) {
       new Set(items.map(m=>m.email.trim().toLowerCase())).size !== items.length ||
       items.some(m => !/^[^\s,;<>@]+@[^\s,;<>@]+\.[^\s,;<>@]+$/.test(m.email))) throw Error("Check the recipient addresses and batch size.");
   if (items.some(item=>item.resumeId && (!resumes?.[item.resumeId]?.data ||
-    !resumes[item.resumeId].name?.toLowerCase().endsWith(".pdf")))) throw Error("Missing résumé. Review your drafts again.");
+    !/\.(pdf|docx)$/i.test(resumes[item.resumeId].name)))) throw Error("Missing résumé. Review your drafts again.");
   const session = account;
   const results = [];
   sending = true;

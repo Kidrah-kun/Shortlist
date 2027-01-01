@@ -23,12 +23,14 @@ export function contactFor(job) {
       if (/no[._-]?reply|support|privacy|abuse|security|helpdesk|admin|billing|legal|sales|marketing|press|accessibility/i.test(local)) continue;
       const at = sentence.toLowerCase().indexOf(email);
       const before = sentence.slice(Math.max(0,at-125),at);
-      const direct = /\b(?:to )?apply\s*[:,–—-]\s*(?:e-?mail(?: us| me)?\s*(?:at)?\s*:?\s*)?$|application contact\s*:\s*$|(?:send|share|forward|submit|email|mail|drop).{0,65}(?:résumé|resume|cv\b|application|portfolio).{0,35}$|(?:apply|applications?)\s+(?:by|via|to|at)\s*(?:e-?mail)?\s*[:\-]?\s*$/i.test(before);
+      const direct = /\b(?:to )?apply\s*[:,–—-]\s*(?:e-?mail(?: us| me)?\s*(?:at)?\s*:?\s*)?$|application contact\s*:\s*$|(?:send|share|forward|submit|email|mail|drop)[^@]{0,65}(?:résumé|resume|cv\b|application|portfolio)[^@]{0,35}$|(?:apply|applications?)\s+(?:by|via|to|at)\s*(?:e-?mail)?\s*[:\-]?\s*$/i.test(before);
       const recruiter = /\b(?:recruiter|hiring manager|hr (?:manager|partner|lead)|talent acquisition|head of people|recruiting (?:lead|manager|partner))\b/i.test(before.slice(-85))
         && !before.includes("@") && !/third.party|agency|agencies|do not|don’t|don't/i.test(sentence);
       const team = /^(?:hr|recruit(?:ment|ing|er)?|talent|hiring)(?:[+.\-_]|$)/i.test(local);
       if (!direct && !recruiter && !/^(hr|recruit(?:ment|ing|er)?|talent|jobs?|careers?|hiring|internships?|apply)(?:[+.\-_]|$)/i.test(local)) continue;
-      candidates.push({email, direct, kind:team ? "HR team" : recruiter ? "Recruiter" : direct ? "Application" : "Careers inbox", evidence:sentence.slice(Math.max(0,at-125),at+email.length+60).trim()});
+      const name=recruiter && (before.match(/(?:[Rr]ecruiter|[Hh]iring [Mm]anager|[Tt]alent [Aa]cquisition|HR [Mm]anager)[:–, -]+([A-Z][a-z]{1,24} [A-Z][a-z]{1,24})[,:() –-]*(?:at |<)?$/)?.[1] ||
+        before.match(/([A-Z][a-z]{1,24} [A-Z][a-z]{1,24})[ (,–-]+(?:[Tt]echnical )?(?:[Rr]ecruiter|[Hh]iring [Mm]anager|[Tt]alent [Aa]cquisition|HR [Mm]anager)[),: –-]*(?:at |<)?$/)?.[1]);
+      candidates.push({email, name:name||"", direct, kind:team ? "HR team" : recruiter ? "Recruiter" : direct ? "Application" : "Careers inbox", evidence:sentence.slice(Math.max(0,at-125),at+email.length+60).trim()});
     }
   }
   const direct = candidates.filter(c=>c.direct);
@@ -65,11 +67,14 @@ export function applicationDraft(job, profile, attachment, contact=contactFor(jo
   const fit = analyze(job,profile);
   const skills = fit.matched.slice(0,4);
   const name = profile.name?.trim() || "[Your name]";
-  const project = (profile.resumeText || "").split(/\n|(?<=[.!?])\s+/)
+  const projects = (profile.resumeText || "").replace(/\n\s*(?=[a-z])/g," ").split(/\n|(?<=[.!?])\s+|[•]/)
     .map(line=>line.trim().replace(/^[•*-]\s*/,""))
     .filter(line=>line.length>=26 && line.length<=240 && !/@|https?:|\d{7,}/i.test(line))
-    .find(line=>/^(?:I )?(built|implemented|developed|created|designed|trained|deployed|maintained|improved|led|automated)\b/i.test(line)
-      && skills.some(skill=>line.toLowerCase().includes(skill.toLowerCase())));
+    .filter(line=>/^(?:I )?(built|implemented|developed|created|designed|trained|deployed|maintained|improved|led|automated)\b/i.test(line)
+      && /[.!?]$/.test(line));
+  const relevance=line=>skills.filter(skill=>line.toLowerCase().includes(skill.toLowerCase())).length;
+  const project=projects.filter(line=>relevance(line)).sort((a,b)=>relevance(b)-relevance(a))[0] ||
+    (/\b(?:AI|ML|machine learning|NLP)\b/i.test(job.title) && projects.find(line=>/\b(?:NLP|classification|models|machine learning|pipeline)\b/i.test(line)));
   const evidence = fit.evidence || (project ? (/^I /i.test(project) ? project : "I "+project.charAt(0).toLowerCase()+project.slice(1)) : "");
   const inquiry = contact && !contact.direct;
   const lines = [
@@ -134,4 +139,69 @@ export function refine(rows, f={}, now=Date.now()) {
     "Direct applications first":(a,b)=>Number(!!b.contact?.direct)-Number(!!a.contact?.direct)
   };
   return Object.hasOwn(compare,f.sort) ? filtered.sort(compare[f.sort]) : filtered;
+}
+
+// Pick only contacts cited by the posting. Keep the destination and the
+// supporting text together so changing a filter cannot swap a recipient.
+export function outreachMatches(jobs, profiles, saved, drafts, prefs) {
+  const companies=terms(prefs.companies), people=terms(prefs.people);
+  const priorURLs=new Set(saved.filter(j=>j.review || drafts[j.id] || j.stage!=="Saved" || ["Sent","Replied"].includes(j.outreach)).map(j=>j.url));
+  const excluded=new Set(saved.filter(j=>priorURLs.has(j.url)).flatMap(j=>[j.email,j.review?.recipient,drafts[j.id]?.email]).filter(Boolean).map(s=>s.toLowerCase()));
+  for (const p of profiles) if (p.sender) excluded.add(p.sender.toLowerCase());
+  const matches=[];
+  const visited=new Set();
+  for (const profile of profiles) {
+    const rows=rankMatches(jobs,profile,saved.filter(j=>priorURLs.has(j.url)),prefs.junior);
+    for (const row of rows) {
+      const {job,contact,fit}=row;
+      if (!contact || excluded.has(contact.email) || !fit.matched.length) continue;
+      if (priorURLs.has(job.url) || /^(?:remote|hiring|we.re hiring)\b/i.test(job.title)) continue;
+      const roleWords=s=>s.toLowerCase().replace(/(front|back)[ -]end/g,"$1end").replace(/full[ -]?stack/g,"fullstack").match(/[a-z0-9+#]+/g)||[];
+      const title=roleWords(job.title);
+      const matchesRole=searchRoles(prefs.roles||profile.roles).some(role=>{
+        const parts=roleWords(role).filter(w=>!["developer","engineer","internship","intern","junior"].includes(w));
+        return (parts.length ? parts : roleWords(role)).every(w=>title.includes(w));
+      });
+      if (!matchesRole || /\b(?:sales|accounting|marketing|recruiter)\b/i.test(job.title) && !prefs.roles) continue;
+      if (prefs.type && !matchesType(job.title,prefs.type,job.employmentType)) continue;
+      if (companies.length && !companies.some(s=>job.company.toLowerCase().includes(s))) continue;
+      if (people.length && !people.some(s=>contact.name.toLowerCase()===s || contact.name.toLowerCase().split(" ")[0]===s)) continue;
+      if (prefs.contact==="HR or recruiter" && !talent(row)) continue;
+      if (prefs.contact==="Direct application" && !contact.direct) continue;
+      if (job.checkRegion && !prefs.remote) continue;
+      if (job.checkRegion && /india/i.test(prefs.place||"India") &&
+          /remote\s*\((?:US|USA|EU|UK|canada)\b|only US|US (?:only|remote|work authori[zs]ation)|requires? (?:US|EU) citizenship/i.test(job.description.slice(0,500))) continue;
+      if (prefs.junior && /\b[3-9]\+ years\b/i.test(job.description)) continue;
+      if (/\b(?:seeking work|looking for work|for hire)\b/i.test(job.company) ||
+          /\b(?:training|registration|application|processing) fees? (?:of|payable)|(?:pay|deposit)\s*(?:₹|rs\.?\s*)\d|no longer hiring|applications closed/i.test(job.description)) continue;
+      if (prefs.junior && /\b(?:[3-9]|[1-9]\d)\+?\s*(?:years?|yrs?) (?:of )?(?:professional )?experience/i.test(job.description)) continue;
+      const key=job.url;
+      const trackFit=/\b(?:AI|ML|LLM|NLP|machine learning|data scien\w*|artificial intelligence)\b/i.test(job.title) ?
+        /\b(?:AI|ML|machine learning)\b/i.test(profile.track) : /full.?stack|software|web/i.test(profile.track);
+      matches.push({...row,profile,priority:row.priority+(trackFit?35:0)+(talent(row)?4:0)-(job.checkRegion?30:0),key});
+    }
+  }
+  return matches.sort((a,b)=>b.priority-a.priority).filter(row=>{
+    if (excluded.has(row.contact.email) || visited.has(row.key)) return false;
+    excluded.add(row.contact.email);
+    visited.add(row.key);
+    return true;
+  }).slice(0,Math.max(1,Math.min(25,Number(prefs.limit)||5)));
+}
+
+export function outreachDraft(row,prefs) {
+  const {job,profile,contact}=row;
+  const inquiry=prefs.purpose==="Ask for a referral" || !contact.direct;
+  const draft=applicationDraft({...job,email:contact.email},profile,true,{...contact,direct:!inquiry});
+  if (contact.name) draft.body=draft.body.replace(/^Hello [^\n]+/, "Hello "+contact.name.split(" ")[0]+",");
+  const subject=job.description.match(/(?:email )?subject(?: line| format)?\s*(?:is|:|[-–])?\s*["“']([^"”'\n]{3,150})["”']/i)?.[1];
+  if (subject && !inquiry && /application|intern|engineer|developer|role/i.test(subject))
+    draft.subject=subject.replace(/\[(?:your )?(?:full )?name\]/ig,profile.name);
+  if (!inquiry) {
+    const code=job.description.match(/\b(?:quoting|quote|reference code|job code)\s*[:#]?\s*([A-Z0-9]{2,12}-[A-Z0-9-]{2,16})\b/);
+    if (code && !draft.subject.includes(code[1])) draft.subject=code[1]+" | "+draft.subject;
+  }
+  const channel=inquiry ? "Inquiry" : /(?:apply|register|submit).{0,60}portal.{0,30}(?:and|also)|also apply (?:on|via)/i.test(job.description)
+    ? "Portal + email" : "Email application";
+  return {draft:{...draft,resumeId:profile.resumeId},channel};
 }

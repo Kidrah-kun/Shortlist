@@ -253,3 +253,35 @@ test("review imports preserve the original attachments, edits, and independent a
   file.roles[0].link="javascript:alert(1)";
   assert.throws(()=>readReview(JSON.stringify(file),state));
 });
+
+import {outreachMatches,outreachDraft} from "./applications.js";
+const profiles=[
+  {...applicant,track:"Full stack",resumeId:"web",roles:"Frontend, Machine Learning"},
+  {...applicant,track:"AI/ML",resumeId:"ml",roles:"Frontend, Machine Learning"}
+];
+test("finder targets an identified recruiter and keeps referrals separate from applications",()=>{
+  const listing={...role,description:"React. Contact Jane Doe (Technical Recruiter) at jane@example.test."};
+  const prefs={companies:"example",people:"Jane Doe",contact:"HR or recruiter",junior:true};
+  const [row]=outreachMatches([listing],profiles,[],{},prefs);
+  const {draft,channel}=outreachDraft(row,prefs);
+  assert.equal(channel,"Inquiry");
+  assert.equal(draft.resumeId,"web");
+  assert.match(draft.body,/Hello Jane,/);
+  assert.equal(draft.email,"jane@example.test");
+  for(const filter of [{people:"Jan"},{companies:"Elsewhere"},{contact:"Direct application"},{type:"Internship"}])
+    assert.equal(outreachMatches([listing],profiles,[],{},{...prefs,...filter}).length,0);
+});
+test("finder matches the attachment and skips prior addresses, unsuitable jobs and duplicates",()=>{
+  const listing={...role,title:"Machine Learning Intern",description:role.description+' Subject: "Intern application [Your name]"'};
+  const prefs={junior:true};
+  const rows=outreachMatches([listing,{...listing,url:role.url+"2",company:"Other"}],profiles,[],{},prefs);
+  assert.equal(rows.length,1);
+  const {draft,channel}=outreachDraft(rows[0],prefs);
+  assert.equal(draft.resumeId,"ml");
+  assert.equal(channel,"Email application");
+  assert.equal(draft.subject,"Intern application Test Person");
+  assert.equal(outreachDraft(rows[0],{purpose:"Ask for a referral"}).channel,"Inquiry");
+  assert.equal(outreachMatches([listing],profiles,[{id:"old",url:"https://example.test/old",stage:"Saved"}],{old:draft},prefs).length,0);
+  for(const changes of [{title:"Sales Executive"},{description:role.description+" 5 years of experience"},{description:role.description+" Registration fee of Rs 500"},{checkRegion:true,description:role.description+" US only"}])
+    assert.equal(outreachMatches([{...listing,...changes}],profiles,[],{},prefs).length,0);
+});

@@ -1,4 +1,4 @@
-import { refine, resumeName, suggestedRoles, rankMatches, contactFor, applicationDraft, emailApplication } from "./applications.js";
+import { outreachMatches, outreachDraft, refine, resumeName, suggestedRoles, rankMatches, contactFor, applicationDraft, emailApplication } from "./applications.js";
 import {
   analyze, escapeHTML as h, findEmails, makeMessage, safeURL,
   sources, stageColors, stages, pipelineFile, readPipeline, readReview, attachmentFor, draftIssue,
@@ -554,7 +554,7 @@ function tracker() {
       ${action("Import review file","review-import","plus")}
       ${action("Review drafts ("+Object.keys(state.drafts).length+")","outreach","mail","primary")}
       <input type="file" id="review-input" accept=".json,application/json" hidden>
-      </div><p class="subtle">Import roles, drafts and PDFs from a private Shortlist review file. These stay in this browser.</p>` : ""}
+      </div><p class="subtle">Choose a private review file or paste the copied JSON file here to import roles, drafts and PDFs. These stay in this browser.</p>` : ""}
     <details><summary>Move applications between browsers</summary>
       <p class="subtle">Transfer job titles, companies and current stages in a local file. Import skips matching titles at the same company and keeps existing records. Résumés, contacts and drafts stay here.</p>
       <div class="actions">${action("Export summary","pipeline-export","download")}
@@ -576,6 +576,7 @@ function outreach() {
   return `${title("MESSAGES", "Outreach", "Prepare tailored emails, review them together, and send the approved batch through Gmail.")}
     <div class="two-cols">
     <div class="stack">
+    ${hosted ? outreachBuilder() : ""}
     <section class="card form-stack"><div><h2>Prepare a batch</h2><p class="subtle">Choose saved listings with a confirmed recruiting address and job description.</p></div>
       <div>${action("Draft for saved roles","draft-saved","mail","primary")}</div>
       <p class="subtle">Free local drafts use your profile and the published listing. Existing drafts stay unchanged.</p>
@@ -793,7 +794,7 @@ function showDraft(job) {
     ${contactNote(job,draft)}
     ${job.review ? `<p class="subtle">${h(job.description)}</p>
       <label class="field">Résumé for this application<select name="resumeId">${Object.entries(state.resumes).map(([id,file])=>`<option value="${h(id)}"${file===attachment?" selected":""}>${h(file.name)}</option>`).join("")}</select></label>
-      <div>${action("Download selected PDF","review-pdf","download","",job.id)}</div>` : ""}
+      <div>${action("Download selected résumé","review-pdf","download","",job.id)}</div>` : ""}
     ${safeURL(job.url) ? external("Open application",safeURL(job.url)) : ""}
     <div class="actions">
       <label class="field">Draft provider<select name="provider"><option value="groq">Groq</option><option value="gemini"${!credentials.groq?.configured && credentials.gemini?.configured ? " selected" : ""}>Gemini</option></select></label>
@@ -803,7 +804,7 @@ function showDraft(job) {
     <label class="field">To<input name="email" type="email" maxlength="254" value="${h(draft.email)}" placeholder="Confirmed recruiter email"></label>
     <label class="field">Subject<input name="subject" required maxlength="250" value="${h(draft.subject)}"></label>
     <label class="field">Message<textarea name="body" required rows="10" maxlength="12000">${h(draft.body)}</textarea></label>
-    <p class="subtle">${job.review ? "Shortlist attaches the selected PDF to Gmail sends and .eml exports." : attachment ? `Résumé on email export: ${h(attachment.name)}. Add it manually if you open Gmail.` : "No résumé will be attached."}</p>
+    <p class="subtle">${job.review ? "Shortlist attaches the selected résumé to Gmail sends and .eml exports." : attachment ? `Résumé on email export: ${h(attachment.name)}. Add it manually if you open Gmail.` : "No résumé will be attached."}</p>
     <div class="actions"><button class="button primary">Save draft</button>
       ${action("Download .eml", "download", "mail")}${job.review ? (!["sent","unconfirmed"].includes(job.mailStatus) && !["Sent","Replied"].includes(job.outreach) ? '<button class="button" type="submit" value="review">Save and review email</button>' : "") : action("Open Gmail", "gmail", "external")}
     </div>
@@ -1308,7 +1309,7 @@ function reviewBatch(form) {
   if (gmail.connected && !senderMatches(gmail.email)) return notify("Connect the application email saved in My profile or update it first.");
   if (jobs.some(job=>job.review && (!attachmentFor(state,job,state.drafts[job.id]) ||
       gmail.connected && job.review.sender!==gmail.email.toLowerCase())))
-    return notify("Check the selected PDF and connect the original sender account.");
+    return notify("Check the selected résumé and connect the original sender account.");
   sendLimit = limit;
   reviewSnapshot = {items: jobs.map(j=>({...state.drafts[j.id],id:j.id})), attachment:state.attachment, resumes:state.resumes, connectionId:gmail.connectionId};
   showDialog(`Review ${jobs.length} ${jobs.length === 1 ? "email" : "emails"}`, `<form class="form-stack" id="send-batch-form" data-connection="${h(gmail.connectionId)}">
@@ -1424,7 +1425,7 @@ document.addEventListener("click", event => {
   if (name==="review-pdf" && job) {
     const file=attachmentFor(state,job,button.form ? formValues(button.form) : state.drafts[job.id]);
     const link=document.createElement("a");
-    link.href=URL.createObjectURL(new Blob([Uint8Array.from(atob(file.data),c=>c.charCodeAt(0))],{type:"application/pdf"}));
+    link.href=URL.createObjectURL(new Blob([Uint8Array.from(atob(file.data),c=>c.charCodeAt(0))],{type:/\.pdf$/i.test(file.name)?"application/pdf":"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}));
     link.download=file.name;
     link.click();
     setTimeout(()=>URL.revokeObjectURL(link.href),5000);
@@ -1646,6 +1647,7 @@ document.addEventListener("submit", async event => {
     if (inQueue) openMatches();
     return;
   }
+  if (form.id==="outreach-builder") await buildOutreach(form);
   if (form.id === "match-setup") await searchFromResume(form);
   if (form.id === "match-queue") saveApplications(form);
   if (form.id === "discovery-form") await runDiscovery(form);
@@ -1831,7 +1833,7 @@ function contactNote(job,draft) {
     const status=channel==="Portal + email" ? "Portal submission also required" :
       emailApplication(job,draft) ? "Email application · Applied after Gmail confirms" :
       recipient && recipient!==draft.email?.toLowerCase() ? "Recipient changed · outreach only" : "Outreach only";
-    return `<small class="match-note">${h([issue || (priority==="Hold" ? "Check details" : priority),status,attachmentFor(state,job,draft)?.name].filter(Boolean).join(" · "))}</small>`;
+    return `<small class="match-note">${job.review.evidence ? h(job.review.evidence)+"<br>" : ""}${h([issue || (priority==="Hold" ? "Check details" : priority),status,attachmentFor(state,job,draft)?.name].filter(Boolean).join(" · "))}</small>`;
   }
   const source=contactFor(job);
   const matched=source && source.email===draft.email?.toLowerCase();
@@ -1966,6 +1968,9 @@ if (hosted) document.addEventListener("change",async event=>{
   if (input.id!=="review-input" || !input.files?.length) return;
   const file=input.files[0];
   input.value="";
+  await importPrivateReview(file);
+});
+async function importPrivateReview(file) {
   if (file.size>5000000) return notify("Choose a private review file under 5 MB.");
   try {
     const base=state;
@@ -1996,4 +2001,120 @@ if (hosted) document.addEventListener("change",async event=>{
       notify("Imported "+imported.jobs.length+" opportunities and "+drafts.length+" drafts.");
     };
   } catch { notify("Review file could not be read. No changes made."); }
+}
+document.addEventListener("paste",event=>{
+  if (!hosted || page!=="tracker" || dialog.open || event.target.closest("input,textarea,select")) return;
+  const file=event.clipboardData?.files[0];
+  if (file && file.name.endsWith(".json")) {
+    event.preventDefault();
+    importPrivateReview(file);
+  }
 });
+
+function outreachBuilder() {
+  const previous=state.outreachPrefs || {};
+  const files=Object.values(state.resumes || {}).filter(file=>!file.profileCopy);
+  return `<section class="card form-stack">
+    <div><div class="eyebrow">FROM RÉSUMÉ TO INBOX</div><h2>Find hiring contacts</h2>
+    <p class="subtle">Shortlist checks live postings for public recruiting addresses, matches a résumé and writes each email. Review before Gmail sends.</p></div>
+    ${!files.length && !state.attachment ? action("Upload a résumé","profile","user","primary") : `
+    <form id="outreach-builder" class="form-stack">
+      <p class="subtle">${files.length ? files.length+" saved résumés" : h(state.attachment.name)} · Previously drafted addresses are skipped.</p>
+      <div class="form-grid">
+        <label class="field">Target companies<input name="companies" maxlength="200" placeholder="Any company, or up to 5" value="${h(previous.companies)}"></label>
+        <label class="field">Hiring contact<input name="people" maxlength="140" placeholder="First or full names, comma-separated" value="${h(previous.people)}"></label>
+      </div>
+      <details><summary>Roles, location and message preferences</summary>
+        <div class="form-grid">
+          <label class="field">Roles<input name="roles" maxlength="400" placeholder="Infer from résumé" value="${h(previous.roles)}"></label>
+          <label class="field">Location<input name="place" maxlength="80" value="${h(previous.place||discovery.place||"India")}"></label>
+          <label class="field">Opportunity<select name="type">${options(roleTypes,previous.type)}</select></label>
+          <label class="field">Recipient<select name="contact">${options(["Any hiring contact","HR or recruiter","Direct application"],previous.contact)}</select></label>
+          <label class="field">Goal<select name="purpose">${options(["Apply when invited","Ask for a referral"],previous.purpose)}</select></label>
+          <label class="field">Maximum drafts<input type="number" name="limit" min="1" max="25" required value="${h(previous.limit||5)}"></label>
+        </div>
+        <label class="checkbox-label"><input type="checkbox" name="junior"${previous.junior===false?"":" checked"}> Prioritize early careers</label>
+        <label class="checkbox-label"><input type="checkbox" name="remote"${previous.remote===false?"":" checked"}> Include remote postings that need a region check</label>
+      </details>
+      <button class="button primary" type="submit">Find contacts & prepare emails</button>
+      <small class="subtle">Last 31 days plus undated listings. Company and role searches go to public sources. Names and résumés are matched locally. No addresses are guessed.</small>
+      <p class="form-error" role="status"></p>
+    </form>`}
+  </section>`;
+}
+
+async function outreachProfiles() {
+  const files={...state.resumes};
+  const current=state.attachment;
+  if (current && !Object.values(files).some(file=>file.data===current.data)) files[crypto.randomUUID()]={...current,profileCopy:true};
+  const profiles=[];
+  for (const [resumeId,file] of Object.entries(files)) {
+    if (file.profileCopy && file.data!==current?.data) continue;
+    const resumeText=file.data===current?.data && state.profile.resumeText || (await online.extract(
+      new File([Uint8Array.from(atob(file.data),ch=>ch.charCodeAt(0))],file.name))).text;
+    const skills=identifyRoles(resumeText).skills.join(", ");
+    const name=state.profile.name || resumeName(resumeText);
+    const sender=state.jobs.find(j=>j.review?.resumeId===resumeId)?.review.sender || state.profile.sender || gmail.email || findEmails(resumeText)[0];
+    const track=state.jobs.find(j=>j.review?.resumeId===resumeId)?.review.track ||
+      (/machine learning|applied ai/i.test(resumeText.slice(0,150)) ? "AI/ML" : file.name);
+    if (name && sender && skills && (!gmail.connected || sender.toLowerCase()===gmail.email.toLowerCase())) profiles.push({resumeText,skills,name,sender,track,resumeId,location:state.profile.location});
+  }
+  if (!profiles.length) throw Error("Check your name and résumé in My profile and make sure the sender matches your connected Gmail account.");
+  return {files,profiles};
+}
+
+async function buildOutreach(form) {
+  const button=form.querySelector("button[type=submit]");
+  const status=form.querySelector('[role="status"]');
+  if (button.disabled || batchWorking) return;
+  const prefs={...formValues(form),junior:form.elements.junior.checked,remote:form.elements.remote.checked};
+  const base=state;
+  button.disabled=true;
+  status.textContent="Matching your résumé and looking for public hiring contacts…";
+  try {
+    const {files,profiles}=await outreachProfiles();
+    const inferred=profiles.flatMap(p=>/machine learning/i.test(p.resumeText.slice(0,140))
+      ? ["Machine Learning","AI Engineer","Artificial Intelligence","Data Science"]
+      : /full.stack/i.test(p.resumeText.slice(0,140)) ? ["Full Stack","Frontend","Backend","Software Engineer"] : suggestedRoles(p).slice(0,4));
+    const roles=searchRoles(prefs.roles || inferred.join(",")).slice(0,maxSearchRoles);
+    if (!roles.length || prefs.companies.split(",").length>5) throw Error("Enter role keywords and up to five companies.");
+    for (const p of profiles) p.roles=roles.join(", ");
+    const result=await postJSON("discover",{contactSearch:true,resumeSearch:true,publicOnly:true,keywords:roles.join(", "),
+      companies:prefs.companies,place:prefs.place,type:prefs.type,days:31,includeRemote:prefs.remote,includeUndated:true,sources:resumeSources});
+    if (!form.isConnected || base!==state || staleWorkspace) return notify("Workspace changed. Run outreach again.");
+    const candidates=result.jobs;
+    const rows=outreachMatches(candidates,profiles,base.jobs,base.drafts,prefs);
+    if (!rows.length) {
+      status.textContent="Checked "+result.scanned+" postings. No new qualifying public addresses. Try broader roles or different companies. "+(result.warnings?.[0]||"");
+      return;
+    }
+    const drafts={...base.drafts}, updated=new Map(), additions=[], ready=[];
+    for (const row of rows) {
+      const {job,profile,contact}=row;
+      const existing=base.jobs.find(j=>j.url===job.url);
+      if (existing && (base.drafts[existing.id] || existing.review || existing.stage!=="Saved" ||
+          ["Sent","Replied"].includes(existing.outreach) || ["unconfirmed","sent"].includes(existing.mailStatus))) continue;
+      const id=existing?.id || crypto.randomUUID();
+      const {draft,channel}=outreachDraft(row,prefs);
+      drafts[id]=draft;
+      const item={...existing, ...job,id,added:existing?.added || Date.now(),email:contact.email,stage:"Saved",outreach:"Not contacted",
+        review:{channel,track:profile.track,resumeId:profile.resumeId,sender:profile.sender.toLowerCase(),recipient:contact.email,
+          priority:job.checkRegion?"Check region":"Review",evidence:contact.kind+" · "+contact.evidence}};
+      if (existing) updated.set(id,item);
+      else additions.push(item);
+      if (!item.checkRegion && !draftIssue(item,draft)) ready.push(id);
+    }
+    const count=updated.size+additions.length;
+    if (!count) throw Error("These contacts are already in your workspace.");
+    if (!save({jobs:[...additions,...base.jobs.map(j=>updated.get(j.id)||j)],drafts,resumes:files,outreachPrefs:prefs})) return;
+    sendJobs.clear();
+    ready.forEach(id=>sendJobs.add(id));
+    sendLimit=Number(prefs.limit);
+    batchStatus="Checked "+result.scanned+" postings. Created "+count+" drafts. "+ready.length+" selected for review. Nothing sent.";
+    render();
+    if (gmail.connected && ready.length) reviewBatch(null);
+    else document.querySelector("#draft-filter")?.scrollIntoView({block:"center"});
+    notify(batchStatus);
+  } catch (error) { status.textContent=error.message; }
+  finally { button.disabled=false; }
+}

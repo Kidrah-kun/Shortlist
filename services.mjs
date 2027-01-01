@@ -532,6 +532,8 @@ async function search(input) {
   const type = roleTypes.includes(input.type) ? input.type : "Any";
   const mode = workModes.includes(input.mode) ? input.mode : "Any";
   const days = [1, 7, 31].includes(input.days) ? input.days : 7;
+  const contactSearch=input.contactSearch===true && input.publicOnly===true;
+  const targets=contactSearch ? text(input.companies,200).toLowerCase().split(",").map(s=>s.trim()).filter(Boolean).slice(0,5) : [];
   const selected = [...new Set(Array.isArray(input.sources) ? input.sources : [])].map(name => sources.get(name)).filter(Boolean);
   if (!selected.length) throw new RequestError("Choose at least one source.");
   const now = Date.now();
@@ -555,7 +557,7 @@ async function search(input) {
     return [];
   }));
   if (coverage.has(hiringSource)) {
-    tasks.push(hiringPosts(upstream,plainHTML,{roles,place,now,days,remote:input.includeRemote===true}).then(rows=>{
+    tasks.push(hiringPosts(upstream,plainHTML,{roles:contactSearch ? [] : roles,place,now,days,remote:input.includeRemote===true}).then(rows=>{
       coverage.get(hiringSource).status="Employer posts searched";
       return rows;
     }).catch(()=>{
@@ -565,7 +567,7 @@ async function search(input) {
   }
   const aicte = selected.some(([name]) => name === "AICTE Internship Portal");
   if (aicte && (type === "Any" || type === "Internship")) {
-    tasks.push(Promise.allSettled((roles.length ? roles : [""]).map(role => aicteSearch(role, place, days, now, mode))).then(feeds => {
+    tasks.push(Promise.allSettled((targets.length ? targets : roles.length ? roles : [""]).map(role => aicteSearch(role, place, days, now, mode))).then(feeds => {
       const fulfilled = feeds.filter(feed => feed.status === "fulfilled");
       coverage.get("AICTE Internship Portal").status = !fulfilled.length ? "Unavailable" : fulfilled.length < feeds.length ? "Some roles searched" : "Live feed searched";
       feeds.filter(feed => feed.status === "rejected").forEach(feed => messages.push(feed.reason.message));
@@ -672,6 +674,12 @@ async function search(input) {
       : relatedRoles.find(role => titleMatchesRole(row.title, role.title));
     return [{ ...row, postedAt: postedAt || "", description: text(row.description, 27000), relatedRole }];
   }).sort((a, b) => b.postedAt.localeCompare(a.postedAt));
+  if (contactSearch) {
+    const jobs=results.filter(job=>!targets.length || targets.some(name=>job.company.toLowerCase().includes(name)))
+      .filter(job=>contactFor(job)).slice(0,100);
+    for (const job of jobs) coverage.get(job.source).found++;
+    return {jobs,coverage:[...coverage.values()],warnings:[...new Set(messages)],scanned:results.length};
+  }
   const firstFromEachSource = new Map();
   for (const job of results) {
     coverage.get(job.source).found++;
