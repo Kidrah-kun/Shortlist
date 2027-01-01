@@ -15,3 +15,10 @@ jobs:
           npm ci --ignore-scripts
           npm test
           npm run build
+      - name: Verify container startup
+        run: |
+          docker build -t local-check .
+          docker run -d --name smoke -p 127.0.0.1:8080:8080 local-check
+          trap 'docker logs smoke && docker stop smoke' EXIT
+          curl --retry 10 --retry-delay 2 --retry-all-errors --fail --silent --show-error http://127.0.0.1:8080/ -o /tmp/response
+          grep -F 'Shortlist' /tmp/response
