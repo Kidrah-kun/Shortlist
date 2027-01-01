@@ -117,4 +117,4 @@ createServer(async (request, response) => {
   } catch (error) {
     send(response, error.status || 500, { error: error.status ? error.message : "Shortlist could not complete the request." });
   }
-}).listen(port, "127.0.0.1", () => console.log(`Shortlist is ready at http://localhost:${port}`));
+}).listen(port, process.env.SHORTLIST_CONTAINER === "1" ? "0.0.0.0" : "127.0.0.1", () => console.log(`Shortlist is ready at http://localhost:${port}`));

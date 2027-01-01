@@ -93,3 +93,7 @@ POST JSON from the same origin. The limit is 180,000 bytes and 40 requests per m
 Set GOOGLE_CLIENT_ID for a Google web client with the deployment origin and DATABASE_URL for TLS PostgreSQL in the hosting environment to enable optional backup. The database role needs table creation on first use. A stale version returns 409. Backups contain title, employer and stage only. Restore merges by title and employer. Sign-in is independent of Gmail permissions.
 
 Run npm test for isolated PostgreSQL and provider fixtures. Run node load.mjs for an in-process configuration benchmark excluding HTTP and database time.
+
+### Local container
+
+Build with `docker build -t shortlist .` and publish only to loopback with `docker run --rm -p 127.0.0.1:8080:8080 shortlist`. The personal server uses local storage and optional user credentials. Do not expose it publicly. Vercel uses the separate hosted API. Identical anonymous default previews share a two-minute in-process cache. Other searches bypass it. Run node load.mjs to check local handler overhead.

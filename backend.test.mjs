@@ -106,3 +106,16 @@ test("per-instance limits",async()=>{
     assert.equal(status,i===40?429:200);
   }
 });
+
+import {cachedSearch} from "./preview.mjs";
+test("coalesce only anonymous public previews",async()=>{
+  let calls=0;
+  const read=cachedSearch(async()=>({jobs:[++calls]}));
+  const query={publicOnly:true,place:"India",type:"Any",days:7,sources:["Company career sites","AICTE Internship Portal","Unstop"]};
+  await Promise.all([read(query),read(query)]);
+  await read(query);
+  assert.equal(calls,1);
+  await read({...query,keys:{brave:"test"}});
+  await read({...query,keywords:"private"});
+  assert.equal(calls,3);
+});

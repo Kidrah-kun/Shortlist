@@ -155,11 +155,16 @@ function activeProfile() {
   };
 }
 
+const matchCache = new WeakMap();
 const matchFor = job => {
+  const cached = matchCache.get(job);
+  if (cached?.profile === state.profile && cached?.value) return cached.value;
   const profile = activeProfile();
   const fit = analyze(job, profile);
   const related = affinity(profile.skills+" "+(profile.resumeText||""),job.title+" "+(job.description||""));
-  return {...fit,...related,score:Math.min(100, fit.score+Math.round(10*related.similarity))};
+  const value = {...fit,...related,score:Math.min(100, fit.score+Math.round(10*related.similarity))};
+  matchCache.set(job,{profile:state.profile,value});
+  return value;
 };
 const scoreBadge = job => {
   const fit = matchFor(job);
@@ -476,6 +481,8 @@ function tracker() {
   return `${title("PIPELINE", "Applications", "Track opportunities from your first look through interviews and offers.")}
     <section class="card"><h2>Pipeline snapshot</h2>
     <p>${stages.map(stage=>stage+" · "+state.jobs.filter(j=>j.stage===stage).length).join(" &nbsp; / &nbsp; ")}</p>
+    <p>Stages reached · ${["Applied","Interviewing","Offer"].map(stage=>stage+" "+state.jobs.filter(j=>j.stage===stage || j.reached?.includes(stage)).length).join(" → ")}</p>
+    <p class="subtle">Counts include recorded transitions only. Skipped stages are not inferred.</p>
     <p class="subtle">Added in the last 7 days · ${weekly(0)} &nbsp; Previous 7 days · ${weekly(1)} (dated listings only)</p>
     ${syncClient ? '<button data-action="cloud">Google backup</button>' : ""}</section>
     <section class="card"><div class="section-top"><div><h2>Your opportunities</h2><p>Select a role to view its fit, update its status, or draft outreach.</p></div></div>
@@ -716,7 +723,8 @@ function formValues(form) {
 }
 
 function updateJob(updated) {
-  const jobs = state.jobs.map(job => job.id === updated.id ? updated : job);
+  const jobs = state.jobs.map(job => job.id === updated.id ?
+    {...updated, reached:[...new Set([...(job.reached||[]),job.stage,updated.stage])]} : job);
   return save({ jobs });
 }
 
