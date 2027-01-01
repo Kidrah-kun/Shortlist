@@ -105,7 +105,12 @@ async function verifyAccount(reply) {
   if (!reply.access_token || !Number.isFinite(Number(reply.expires_in)) || Number(reply.expires_in)<=30)
     throw Error("Google session expired. Sign in again.");
   const token = reply.access_token;
-  const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {headers:{ Authorization:"Bearer " + token }});
+  const readIdentity = url => fetch(url, {headers:{Authorization:"Bearer "+token},
+    redirect:"error", cache:"no-store", signal:AbortSignal.timeout(12000)});
+  // Only retry read-only verification. An uncertain Gmail send must never be retried.
+  const res = await readIdentity("https://openidconnect.googleapis.com/v1/userinfo")
+    .catch(()=>readIdentity("https://www.googleapis.com/oauth2/v3/userinfo"))
+    .catch(()=>{ throw Error("Chrome could not reach Google’s identity service. Check network or site restrictions and sign in again."); });
   const user = await res.json();
   if (!res.ok || !user.email_verified || !user.email) throw Error("Unable to confirm the Gmail address.");
   account = { token, email:user.email, id:crypto.randomUUID(), expires:Date.now() + reply.expires_in * 1000 - 30000 };
