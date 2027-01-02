@@ -344,6 +344,7 @@ test("read-only search resource requires same-origin and strips all non-public f
     return handle({url:"/api/"+action+"?filters="+encodeURIComponent(JSON.stringify(query)),method:"GET",headers:{"sec-fetch-site":site}},res);
   };
   assert.equal(await get("discover","same-origin"),200);
+  assert.equal(await get("public-listings.json","same-origin"),200);
   assert.equal(await get("discover","cross-site"),403);
   assert.equal(await get("draft","same-origin"),405);
 });

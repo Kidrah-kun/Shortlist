@@ -15,7 +15,8 @@ export default async function handle(req, res) {
     if (process.env.VERCEL) console.info({route:Object.hasOwn(routes,action)?action:"unknown",status,duration});
     return res.status(status).json(data);
   };
-  const action = new URL(req.url, "https://shortlist.invalid").pathname.split("/").pop();
+  const path = new URL(req.url, "https://shortlist.invalid").pathname.split("/").pop();
+  const action=path==="public-listings.json" && req.method==="GET" ? "discover" : path;
   if (!Object.hasOwn(routes, action)) return reply(404, {error:"Unknown operation."});
   const resource=action==="discover" && req.method==="GET";
   if (!resource && req.method !== "POST") return reply(405, {error:"POST required."});
