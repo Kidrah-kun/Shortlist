@@ -1,3 +1,4 @@
+import {publicFilters} from "../discovery.js";
 import {cachedSearch} from "../preview.mjs";
 import {sync} from "../sync.mjs";
 const windows = new Map();
@@ -16,10 +17,12 @@ export default async function handle(req, res) {
   };
   const action = new URL(req.url, "https://shortlist.invalid").pathname.split("/").pop();
   if (!Object.hasOwn(routes, action)) return reply(404, {error:"Unknown operation."});
-  if (req.method !== "POST") return reply(405, {error:"POST required."});
-  if (req.headers.origin !== "https://" + req.headers.host || req.headers["sec-fetch-site"] !== "same-origin")
+  const resource=action==="discover" && req.method==="GET";
+  if (!resource && req.method !== "POST") return reply(405, {error:"POST required."});
+  if (req.headers["sec-fetch-site"] !== "same-origin" ||
+      ((!resource || req.headers.origin) && req.headers.origin !== "https://" + req.headers.host))
     return reply(403, {error:"Use the Shortlist website."});
-  if (req.headers["content-type"] !== "application/json") return reply(415,{error:"Expected JSON."});
+  if (!resource && req.headers["content-type"] !== "application/json") return reply(415,{error:"Expected JSON."});
   if (+req.headers["content-length"] > 180000) return reply(413,{error:"Request too large."});
   try {
     const ip = req.headers["x-real-ip"];
@@ -31,7 +34,13 @@ export default async function handle(req, res) {
         windows.set(ip,{minute,count:1});
       } else if (++entry.count>40) return reply(429,{error:"Try again next minute."});
     }
-    const input = req.body;
+    let input;
+    if (resource) {
+      const raw=new URL(req.url,"https://shortlist.invalid").searchParams.get("filters");
+      if (!raw || raw.length>3500) return reply(400,{error:"Missing or invalid filters."});
+      try { input=publicFilters(JSON.parse(raw)); }
+      catch { return reply(400,{error:"Invalid public search filters."}); }
+    } else input=req.body;
     if (!input || typeof input !== "object" || Array.isArray(input)) return reply(400,{error:"Invalid request."});
     if (Buffer.byteLength(JSON.stringify(input)) > 180000) return reply(413,{error:"Request too large."});
     const keys = Object.create(null);

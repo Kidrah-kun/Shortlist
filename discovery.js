@@ -95,3 +95,17 @@ export function matchesType(title, type, employmentType = "") {
 }
 
 export const india = /\b(?:india|bengaluru|bangalore|mumbai|delhi|hyderabad|pune|chennai|gurugram|gurgaon|noida|kolkata|ahmedabad|kochi|jaipur|indore|chandigarh)\b/i;
+
+// Explicit allowlist for the read-only resource. Never serialize the workspace.
+export function publicFilters(input) {
+  const fields=["keywords","place","type","mode","days","minPay","payPeriod","includeRemote",
+    "includeUndated","includeUnknownPay","contactSearch","resumeSearch","includePortals","companies"];
+  const filters={publicOnly:true,sources:portals.map(([name])=>name).filter(name=>input.sources?.includes(name))};
+  for (const key of fields) {
+    const value=input[key];
+    if (typeof value==="string" && !/@|https?:|[\r\n]/i.test(value) || typeof value==="boolean" || typeof value==="number")
+      filters[key]=value;
+    else if (value!=null) throw Error("Use public role, company and location keywords only.");
+  }
+  return filters;
+}

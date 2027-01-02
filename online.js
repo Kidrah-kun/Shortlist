@@ -1,3 +1,4 @@
+import {publicFilters} from "./discovery.js";
 // Session-only connections. No shared account, token database or browser-persisted keys.
 import { makeMessage } from "./jobs.js";
 const providers = ["groq", "gemini", "brave"];
@@ -314,6 +315,26 @@ async function publicSearch(data,signal) {
     if (result.error) throw Error(result.error);
     if (Array.isArray(result.jobs)) return result;
   }
+  // Some clients cannot complete POST requests. A JSON module loads through
+  // the browser resource loader, with no executable content from job feeds.
+  const filters=JSON.stringify(publicFilters(data));
+  const url="/public-listings.json?"+new URLSearchParams({filters,v:String(Date.now())});
+  const limit=AbortSignal.timeout(timeout);
+  const stop=signal ? AbortSignal.any([signal,limit]) : limit;
+  stop.throwIfAborted();
+  let cancel;
+  try {
+    const {default:result}=await Promise.race([
+      import(url,{with:{type:"json"}}),
+      new Promise((_,reject)=>{
+        cancel=()=>reject(stop.reason);
+        stop.addEventListener("abort",cancel,{once:true});
+      })
+    ]);
+    if (Array.isArray(result?.jobs)) return result;
+  } catch {
+    if (signal?.aborted) throw signal.reason;
+  } finally { stop.removeEventListener("abort",cancel); }
   throw Error(unavailable);
 }
 

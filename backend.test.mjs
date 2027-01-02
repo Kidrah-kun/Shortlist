@@ -332,3 +332,18 @@ test("public board contact and portal matches stay tied to individual postings a
   assert.equal(outreachMatches(data.jobs,profiles,[],{},{graduation:"2028"}).length,1);
   assert.equal((await request("discover",{...query,includePortals:false}))[1].jobs.length,2);
 });
+
+test("read-only search resource requires same-origin and strips all non-public fields",async t=>{
+  const {publicFilters}=await import("./discovery.js");
+  const query={sources:["AICTE Internship Portal"],keywords:"React",keys:{brave:"secret"},resumeText:"private",people:"Name",publicOnly:false};
+  assert.deepEqual(publicFilters(query),{sources:query.sources,keywords:"React",publicOnly:true});
+  assert.throws(()=>publicFilters({...query,companies:"name@example.test"}));
+  t.mock.method(globalThis,"fetch",async()=>Response.json({items:[]}));
+  const get=(action,site)=>{
+    const res={setHeader(){},status(n){this.code=n;return this},json(){return this.code}};
+    return handle({url:"/api/"+action+"?filters="+encodeURIComponent(JSON.stringify(query)),method:"GET",headers:{"sec-fetch-site":site}},res);
+  };
+  assert.equal(await get("discover","same-origin"),200);
+  assert.equal(await get("discover","cross-site"),403);
+  assert.equal(await get("draft","same-origin"),405);
+});
