@@ -480,6 +480,7 @@ test("HireDoor and FirstHire produce source-linked drafts with matching attachme
       return new Response('<script type="application/ld+json">'+JSON.stringify(data)+'</script>'+
         '<a href="mailto:info@hiredoor.in">Report job</a>'+link+(url.endsWith("bad456")?link.replaceAll("apply@","two@"):""));
     }
+    if (u.pathname==="/sitemap-jobs-in.xml") return new Response("<loc>https://getfirsthire.com"+first+"</loc>");
     if (u.pathname===first) return new Response('<article><h1>Machine Learning Intern</h1><p>Lab</p>'+
       '<div class="prose-job"><p>Python, machine learning and NLP.</p></div>'+
       '<div class="prose-job"><p>Mail your CV to talent@lab.test with the subject title “Application for ML Intern”.</p></div>'+

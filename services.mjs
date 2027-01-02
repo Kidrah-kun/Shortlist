@@ -204,7 +204,7 @@ async function boardResource(source,url,parse,index=false) {
   if (prior?.expires>now) return prior.promise;
   if (cooldown.get(source)?.until>now) throw Error(cooldown.get(source).reason);
   const promise=(async()=>{
-    const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(4500)});
+    const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(index?8000:5000)});
     if (!response.ok) {
       const reason="HTTP "+response.status;
       if ([429,403].includes(response.status)) cooldown.set(source,{reason,until:Date.now()+300000});
@@ -273,24 +273,27 @@ function firstHirePosting(html,url) {
   const description=lines.join("\n").slice(0,12000).replace(/[\w.+-]+@(?:[\w-]+\.)?getfirsthire\.com\b/gi,"");
   const stamp=nodeText(article).match(/Posted\s+(\d{1,2} [a-z]{3} 20\d\d),\s*(\d\d:\d\d) IST/i);
   const date=stamp && Date.parse(stamp[1]+" "+stamp[2]+" GMT+0530");
-  return {source:"FirstHire",url,title:title.slice(0,250),company:company.slice(0,160),description,checked:true,
+  const location=selectAll("span",article).map(node=>nodeText(node).trim()).find(v=>v.length<140 && /, India$/i.test(v)) || "";
+  return {source:"FirstHire",url,location,title:title.slice(0,250),company:company.slice(0,160),description,checked:true,
     postedAt:Number.isFinite(date)?new Date(date).toISOString():"",mode:workMode(description)};
 }
 
 async function directorySearch({name,roles,place,type,now,page,emit,stop}) {
   const hire=name==="HireDoor";
   let candidates=[],failed=0;
-  if (hire) {
-    candidates=await boardResource(name,"https://hiredoor.in/sitemap-jobs.xml",xml=>{
+  const indexURL=hire?"https://hiredoor.in/sitemap-jobs.xml":"https://getfirsthire.com/sitemap-jobs-in.xml";
+  try {
+    candidates=await boardResource(name,indexURL,xml=>{
       const list=[];
-      for (const [,href] of xml.matchAll(/<loc>(https:\/\/hiredoor\.in\/jobs\/[a-z0-9-]+)<\/loc>/g)) {
+      for (const [,href] of xml.matchAll(/<loc>\s*(https:\/\/[^<\s]+)\s*<\/loc>/g)) {
         const url=directoryURL(name,href);
-        if (url) list.push({url,title:url.split("/").pop().slice(0,-7).replaceAll("-"," ")});
+        if (url) list.push({url,title:url.split("/").pop().slice(0,hire?-7:-65).replaceAll("-"," ")});
       }
       if (!list.length) throw Error("Invalid job index");
       return list;
     },true);
-  } else {
+  } catch (error) {
+    if (hire || cooldown.get(name)?.until>Date.now()) throw error;
     const paths=new Set(type==="Internship"?["/internships"]:["/"]);
     if (type==="Any") paths.add("/internships");
     const keywords=roles.join(" ");
@@ -327,7 +330,7 @@ async function directorySearch({name,roles,place,type,now,page,emit,stop}) {
         const row=await boardResource(name,candidate.url,html=>(hire?hireDoorPosting:firstHirePosting)(html,candidate.url));
         if (!row) { failed++; continue; }
         completed++;
-        const location=row.location || candidate.location || "";
+        const location=row.location || candidate.location || (hire?"":"India");
         const mode=row.mode || workMode(location);
         if (row.expiresAt<now || !compatibleTitle(row.title,roles) ||
             !relevantPlace(place,location,mode) ||
@@ -876,8 +879,9 @@ async function search(input) {
       entry.status=failed ? (completed?"Some roles searched":"Public source unavailable") : "Public listings searched";
       if (failed) entry.status+=" ("+(cooldown.get(name)?.reason || failed+" pages unavailable")+")";
       return rows;
-    }).catch(()=>{
-      entry.status="Public source unavailable";
+    }).catch(error=>{
+      const reason=error.name==="TimeoutError"?"timeout":/^(HTTP \d{3}|Invalid job index|Invalid job directory|Page too large)$/.test(error.message)?error.message:"connection failed";
+      entry.status="Public source unavailable ("+reason+")";
       return rows;
     }));
   }
