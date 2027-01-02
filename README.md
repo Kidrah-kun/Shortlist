@@ -28,6 +28,8 @@ Search public job sources, compare roles with your résumé, track applications 
 
 ### Privacy and limits
 
+Manual opportunities and existing unsent drafts use the same saved résumé library as finder results. Shortlist uses the role title first, then description and saved track labels. Choose a PDF in the editor when several files match. A saved choice stays with the draft through review and email export. Use the contact source link to record where an address came from. A recipient verification hold blocks review, Gmail and email export until cleared. Saved-role drafting follows your checked roles and leaves the send queue empty.
+
 Résumé matching sends role terms and search filters to the search service. Local draft preparation uses matching skills and relevant lines from the résumé or profile. Addresses come from public job descriptions and structured application contacts. They are suggestions, not identity checks. Shortlist does not guess addresses or send unattended messages. The verified Gmail account must match your application email if provided. Without OAuth, open a draft in Gmail or download an email file. Attach the résumé yourself when composing in Gmail.
 
 The extension has access to the active tab on click. Save listing includes up to 4,000 characters of selected text in a URL fragment. Avoid selecting personal information. Browser history may retain that fragment. Contact details held by the extension are separate from the web profile.

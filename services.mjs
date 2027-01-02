@@ -12,7 +12,7 @@ function content(card, selector) {
 import { portals, roleTypes, india, matchesType, maxSearchRoles, monthlyPay, payFromPosting, searchRoles, workMode, workModes } from "./discovery.js";
 const text = (value, max = 16000) => typeof value === "string" ? value.trim().slice(0, max) : "";
 const sources = new Map(portals.map(portal => [portal[0], portal]));
-const greenhouseBoards = ["groww", "okta", "rubrik", "stripe"];
+const greenhouseBoards = ["groww", "okta", "rubrik", "stripe", "mongodb"];
 const daysMs = 86_400_000;
 
 class RequestError extends Error {
@@ -276,6 +276,9 @@ function boardURL(board, value) {
   if (greenhouse) return greenhouse;
   try {
     const url = new URL(value);
+    if (board==="mongodb" && url.origin==="https://www.mongodb.com" && !url.username && !url.password &&
+        url.pathname==="/careers/job/" && /^\d+$/.test(url.searchParams.get("gh_jid")||""))
+      return "https://www.mongodb.com/careers/job/?gh_jid="+url.searchParams.get("gh_jid");
     if (url.origin === "https://" + careerHosts[board] && !url.username && !url.password &&
         /^\/(company\/careers|jobs)\//.test(url.pathname)) return url.href;
   } catch { /* Skip malformed listings. */ }
@@ -288,7 +291,7 @@ async function publicBoard(board, place, roles, now) {
     const location = job.location?.name || "";
     return (india.test(location) || (/remote/i.test(place) && /remote/i.test(location))) &&
       (!place || place.toLowerCase() === "india" || location.toLowerCase().includes(place.toLowerCase())) &&
-      (!roles.length || roles.some(role => role.toLowerCase().split(/\s+/).every(word => job.title.toLowerCase().includes(word)))) &&
+      compatibleTitle(job.title,roles) &&
       !(Date.parse(job.application_deadline) < now);
   }).map(job => ({
     title: job.title, company: job.company_name || board, description: plainHTML(job.content),
@@ -447,9 +450,8 @@ async function internshalaSearch({ role, place, type, mode: searchMode }) {
   return nested.flat();
 }
 
-async function myInternshipsSearch({ roles, place, type, now, days }) {
+async function myInternshipsSearch({ now }) {
   const source = "MyInternships.in";
-  if (!["Any", "Internship"].includes(type)) return [];
   const base = "https://myinternships.in";
   const { document, date } = await readBoardPage(`${base}/internships`, source);
   return selectAll("a[href^='/internships/']", document).flatMap(element => {
@@ -457,9 +459,8 @@ async function myInternshipsSearch({ roles, place, type, now, days }) {
     const href = card.properties.href;
     if (!/\/internships\/(?:[\da-f]{24}|[^/]+-[\da-f]{6,})\/?$/i.test(href)) return [];
     const title = content(card, "h2,h3,h4");
-    if (!title || !compatibleTitle(title,roles)) return [];
+    if (!title) return [];
     const cardText = nodeText(card).replace(/\s+/g, " ");
-    if (!/^india$/i.test(place) && !relevantPlace(place, cardText, workMode(cardText))) return [];
     const labels = selectAll("span", card).map(el => nodeText(el).trim());
     const age = labels.find(label => /^(?:today|yesterday|\d+[dhw]\s+ago)$/i.test(label));
     const stamp=labels.find(label=>/^Posted \d{1,2} [a-z]{3}/i.test(label))?.slice(7);
@@ -471,11 +472,11 @@ async function myInternshipsSearch({ roles, place, type, now, days }) {
       if (!explicit && time>date+daysMs) time=Date.parse(stamp+" "+(year-1)+" UTC");
       if (Number.isFinite(time)) postedAt=new Date(time).toISOString();
     }
-    if (verifiedDate(postedAt, now, days) === false) return [];
+    if (verifiedDate(postedAt, now, 31) === false) return [];
     const url = listingURL(href, base, source);
     const mode = labels.map(workMode).find(Boolean) || "";
-    return url ? [{ source, title, url, postedAt, mode, location:labels.find((v,i)=>i>0 && v && !/^(Posted |Skills|Apply|\d+ openings|\/month)/i.test(v))||"", company: labels[0], employmentType: "Internship" }] : [];
-  }).slice(0, 18);
+    return url ? [{ cardText, source, title, url, postedAt, mode, location:labels.find((v,i)=>i>0 && v && !/^(Posted |Skills|Apply|\d+ openings|\/month)/i.test(v))||"", company: labels[0], employmentType: "Internship" }] : [];
+  }).slice(0, 250);
 }
 
 // Associate only the public Email link on the same listing card as the title.
@@ -562,8 +563,20 @@ async function readFeed({name,role,roles,place,now}) {
 // Cache normalized public rows only. Never share profile data or provider keys.
 const recent=new Map(), cooldown=new Map();
 async function queryBoard(input) {
+  if (input.name!=="MyInternships.in") return cachedBoard(input);
+  if (!["Any","Internship"].includes(input.type)) return {rows:[]};
+  // One public directory for every query. Apply each user's filters after lookup.
+  const result=await cachedBoard({name:input.name,now:input.now});
+  return {...result,rows:result.rows.filter(row=>compatibleTitle(row.title,input.roles) &&
+    relevantPlace(input.place,row.cardText,workMode(row.cardText)) &&
+    verifiedDate(row.postedAt,input.now,input.days)!==false)
+    .slice(0,18).map(({cardText,...row})=>row)};
+}
+
+async function cachedBoard(input) {
   const {name,role,roles,place,days,type,mode}=input;
-  const key=JSON.stringify([name,role,place,days,type,mode,feeds[name] || name==="MyInternships.in" ? roles : []]);
+  const key=JSON.stringify(name==="Carrerlift" ? [name,role,place] :
+    [name,role,place,days,type,mode,feeds[name] ? roles : []]);
   const old=recent.get(key), now=Date.now();
   if (old?.pending) return old.pending;
   if (old?.fresh>now) return {rows:old.rows};
@@ -730,7 +743,21 @@ async function search(input) {
           issues.add(/^[A-Za-z0-9_ ]{1,40}$/.test(code) ? code : "unreachable");
         }
       }
-      if (issues.has("HTTP 429") || issues.has("HTTP 403") || expired || !succeeded && index>=step && batch.every(item => item.status === "rejected")) break;
+      if (issues.has("HTTP 429") || issues.has("HTTP 403")) {
+        // A blocked first keyword must not discard fresh hits for later keywords.
+        for (const term of queries.slice(index+step)) {
+          if (expired || cooldown.get(name)?.until<=Date.now()) break;
+          try {
+            const hit=await queryBoard({name,role:term,roles,place,days,type,mode,now});
+            results.push(...hit.rows);
+            if (bounded && !expired) partialRows.push(...hit.rows);
+            issues.add("cached under 1 hour");
+            succeeded++;
+          } catch { /* No cached result for this term. */ }
+        }
+        break;
+      }
+      if (expired || !succeeded && index>=step && batch.every(item => item.status === "rejected")) break;
     }
     coverage.get(name).status = succeeded === queries.length ? "Public listings searched" : succeeded ? "Some roles searched" : "Public source unavailable";
     if (issues.size) coverage.get(name).status+=" ("+[...issues].join(", ")+")";
@@ -836,7 +863,7 @@ async function search(input) {
     const jobs=scoped.filter(job=>contactFor(job)).slice(0,100);
     if (input.includePortals===true) {
       jobs.push(...scoped.filter(job=>!job.description.includes("@") && !job.checkRegion &&
-        job.source!==hiringSource && requestedRoles.some(role=>titleMatchesRole(job.title,role)))
+        job.source!==hiringSource && compatibleTitle(job.title,requestedRoles))
         .slice(0,100-jobs.length));
     }
     for (const job of jobs) coverage.get(job.source).found++;

@@ -404,3 +404,57 @@ test("rate limits stop further board queries without losing completed results",a
   }
   assert.equal(mock.mock.calls.length,1);
 });
+
+import {assignResumes, recommendedResume, makeMessage} from "./jobs.js";
+
+test("manual and existing drafts keep the right PDF through reload, review and unsent export",()=>{
+  const resumes={web:{name:"Full_Stack.pdf",data:btoa("web file")},ml:{name:"AI_ML.pdf",data:btoa("ml file")}};
+  const jobs=[{id:"1",title:"Applied AI Intern"},{id:"2",title:"Software Engineering Intern",description:"Full stack / AI track"},
+    {id:"3",title:"React Developer"},{id:"4",title:"AI Intern",outreach:"Sent"},{id:"5",title:"Intern"}];
+  const message={subject:"Edited",body:"Preserve my edits",email:"hr@example.test"};
+  const drafts=Object.fromEntries(jobs.map(job=>[job.id,{...message}]));
+  drafts["3"].resumeId="ml";
+  const state=JSON.parse(JSON.stringify(assignResumes({jobs,drafts,resumes})));
+  assert.equal(assignResumes(state),state);
+  assert.deepEqual(jobs.map(j=>state.drafts[j.id].resumeId),["ml","web","ml",undefined,undefined]);
+  for (const job of jobs.slice(0,3)) {
+    const draft=state.drafts[job.id],file=attachmentFor(state,job,draft);
+    assert.equal(draft.body,message.body);
+    const eml=makeMessage(draft,file);
+    assert.match(eml,/X-Unsent: 1/);
+    assert.ok(eml.includes(file.name) && eml.includes(file.data));
+    assert.ok(!eml.includes(file===state.resumes.web?resumes.ml.data:resumes.web.data));
+  }
+});
+
+test("ambiguous senders or duplicate tracks require manual choice",()=>{
+  const jobs=["a","b"].map(id=>({id,review:{sender:id+"@example.test",resumeId:id,track:"AI/ML"}}));
+  const resumes={a:{name:"a.pdf",data:"YQ=="},b:{name:"b.pdf",data:"Yg=="}};
+  const state={jobs,resumes},job={title:"AI internship"};
+  assert.equal(recommendedResume(state,job),"");
+  assert.equal(recommendedResume({...state,profile:{sender:"a@example.test"}},job),"a");
+  assert.equal(recommendedResume({...state,jobs:jobs.map(j=>({...j,review:{...j.review,sender:"a@example.test"}}))},job),"");
+});
+
+test("held contacts cannot enter review and multiline application instructions are recognized",()=>{
+  const job={description:"To apply, send your CV to:\nteam@example.test"};
+  const contact=contactFor(job);
+  assert.equal(contact.direct,true);
+  const draft={email:contact.email,subject:"Hello",body:"Application"};
+  assert.ok(draftIssue(job,{...draft,holdContact:"on"}));
+  assert.equal(draftIssue(job,draft),"");
+  assert.equal(contactFor({description:"For accommodations send your CV to:\nteam@example.test"}),null);
+});
+
+test("a throttled first query still returns cached later keywords without retrying the board",async t=>{
+  const card='<div class="base-search-card"><a class="base-card__full-link" href="https://www.linkedin.com/jobs/view/test-567"></a><h3 class="base-search-card__title">React Developer</h3><h4 class="base-search-card__subtitle">Example</h4></div>';
+  const mock=t.mock.method(globalThis,"fetch",async url=>String(url).includes("keywords=DevOps") ?
+    new Response("",{status:429}) : new Response(card));
+  const filters={sources:["LinkedIn"],publicOnly:true,includeUndated:true};
+  await request("discover",{...filters,keywords:"React Developer"});
+  const prior=mock.mock.calls.length;
+  const [,result]=await request("discover",{...filters,keywords:"DevOps, React Developer"});
+  assert.match(result.coverage[0].status,/429/);
+  assert.equal(mock.mock.calls.length,prior+1);
+  assert.equal(result.jobs[0].title,"React Developer");
+});

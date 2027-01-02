@@ -1,7 +1,7 @@
 import { outreachMatches, outreachDraft, refine, resumeName, suggestedRoles, rankMatches, contactFor, applicationDraft, emailApplication } from "./applications.js";
 import {
   analyze, escapeHTML as h, findEmails, makeMessage, safeURL,
-  sources, stageColors, stages, pipelineFile, readPipeline, readReview, attachmentFor, draftIssue,
+  sources, stageColors, stages, pipelineFile, readPipeline, readReview, attachmentFor, draftIssue as baseIssue, assignResumes, resumeOptions, recommendedResume, resumeTrack,
 } from "./jobs.js";
 import { maxSearchRoles, payLabel, portals, roleTypes, searchRoles, workMode, workModes } from "./discovery.js";
 import { affinity, identifyRoles } from "./resume.js";
@@ -26,7 +26,9 @@ let state = initial;
 try {
   state = JSON.parse(localStorage.getItem(key)) || initial;
   const sampleIds = state.jobs.filter(job => job.sample || job.id.startsWith("sample-")).map(job => job.id);
-  if (sampleIds.length) {
+  const migrated=assignResumes(state);
+  if (sampleIds.length || migrated!==state) {
+    state=migrated;
     state = {
       ...state, jobs: state.jobs.filter(job => !sampleIds.includes(job.id)),
       drafts: Object.fromEntries(Object.entries(state.drafts).filter(([id]) => !sampleIds.includes(id))),
@@ -129,7 +131,7 @@ function save(patch) {
     notify("Reload to see changes from the other tab before saving.");
     return false;
   }
-  const next = { ...state, ...patch };
+  const next = assignResumes({ ...state, ...patch });
   try {
     localStorage.setItem(key, JSON.stringify(next));
     state = next;
@@ -472,14 +474,22 @@ function refinementPanel() {
 
 let outreachFallback="";
 function boardFallback(coverage=[],criteria={}) {
-  const role=searchRoles(criteria.keywords)[0] || "";
+  const roles=searchRoles(criteria.keywords);
+  const role=roles[0] || "";
   const destinations={
     LinkedIn:"https://www.linkedin.com/jobs/search/?"+new URLSearchParams({keywords:role,location:criteria.place||"India"}),
     Carrerlift:"https://www.carrerlift.in/jobs?"+new URLSearchParams({q:role}),
     "MyInternships.in":"https://myinternships.in/internships"
   };
   const links=coverage.filter(c=>Object.hasOwn(destinations,c.name) &&
-    /unavailable|some roles|timed out|cached under/i.test(c.status)).map(c=>external(c.name,destinations[c.name]));
+    /unavailable|some roles|timed out|cached under/i.test(c.status)).flatMap(c=>{
+      if (c.name==="MyInternships.in" || roles.length<2) return [external(c.name,destinations[c.name])];
+      return roles.map(term=>{
+        const url=new URL(destinations[c.name]);
+        url.searchParams.set(c.name==="LinkedIn"?"keywords":"q",term);
+        return external(c.name+" · "+term,url.href);
+      });
+    });
   return links.length ? `<div class="form-stack"><small>Limited coverage. Check the board directly or paste a listing.</small>
     <div class="actions">${links.join("")}${action("Paste a listing","add","plus")}</div></div>` : "";
 }
@@ -801,14 +811,26 @@ function showJob(job) {
   </div>`);
 }
 
+function draftIssue(job,draft) {
+  const issue=baseIssue(job,draft);
+  if (issue) return issue;
+  if (draft.resumeId && !state.resumes?.[draft.resumeId]?.data) return "Missing résumé";
+  if (!draft.resumeId && !state.attachment && Object.keys(state.resumes||{}).length) return "Choose a résumé";
+  return "";
+}
+
 function showDraft(job) {
-  const attachment = attachmentFor(state,job,state.drafts[job.id]);
-  const draft = state.drafts[job.id] || applicationDraft(job, activeProfile(), attachment);
+  const options=resumeOptions(state,job);
+  const chosen=state.drafts[job.id]?.resumeId || recommendedResume(state,job);
+  const attachment = attachmentFor(state,job,{resumeId:chosen});
+  const draft = state.drafts[job.id] || {...applicationDraft(job, activeProfile(), attachment),resumeId:chosen};
   showDialog("Outreach draft", `<form id="draft-form" data-id="${h(job.id)}" class="form-stack">
     <p class="subtle">${h(job.company)} · ${h(job.title)}</p>
     ${contactNote(job,draft)}
-    ${job.review ? `<p class="subtle">${h(job.description)}</p>
-      <label class="field">Résumé for this application<select name="resumeId">${Object.entries(state.resumes).map(([id,file])=>`<option value="${h(id)}"${file===attachment?" selected":""}>${h(file.name)}</option>`).join("")}</select></label>
+    ${job.review ? `<p class="subtle">${h(job.description)}</p>` : ""}
+    ${options.length ? `<label class="field">Résumé for this application<select name="resumeId" required>
+      ${options.some(o=>o.id===chosen) ? "" : '<option value="" selected disabled>Choose a résumé</option>'}
+      ${options.map(({id,file})=>`<option value="${h(id)}"${id===chosen?" selected":""}>${h(file.name)}</option>`).join("")}</select></label>
       <div>${action("Download selected résumé","review-pdf","download","",job.id)}</div>` : ""}
     ${safeURL(job.url) ? external("Open application",safeURL(job.url)) : ""}
     <div class="actions">
@@ -817,11 +839,13 @@ function showDraft(job) {
     </div>
     <p class="subtle" id="draft-status" role="status"></p>
     <label class="field">To<input name="email" type="email" maxlength="254" value="${h(draft.email)}" placeholder="Confirmed recruiter email"></label>
+    <label class="field">Contact source URL (optional)<input type="url" name="contactSource" maxlength="2048" placeholder="Link to hiring post or company directory" value="${h(draft.contactSource || "")}"></label>
+    <label><input type="checkbox" name="holdContact"${draft.holdContact ? " checked" : ""}> Hold for recipient verification before sending</label>
     <label class="field">Subject<input name="subject" required maxlength="250" value="${h(draft.subject)}"></label>
     <label class="field">Message<textarea name="body" required rows="10" maxlength="12000">${h(draft.body)}</textarea></label>
-    <p class="subtle">${job.review ? "Shortlist attaches the selected résumé to Gmail sends and .eml exports." : attachment ? `Résumé on email export: ${h(attachment.name)}. Add it manually if you open Gmail.` : "No résumé will be attached."}</p>
+    <p class="subtle">${options.length ? "Shortlist attaches the selected résumé to Gmail sends and .eml exports." : attachment ? `Résumé on email export: ${h(attachment.name)}. Add it manually if you open Gmail.` : "No résumé will be attached."}</p>
     <div class="actions"><button class="button primary">Save draft</button>
-      ${action("Download .eml", "download", "mail")}${job.review ? (!["sent","unconfirmed"].includes(job.mailStatus) && !["Sent","Replied"].includes(job.outreach) ? '<button class="button" type="submit" value="review">Save and review email</button>' : "") : action("Open Gmail", "gmail", "external")}
+      ${action("Download .eml", "download", "mail")}${(job.review || options.length) ? (!["sent","unconfirmed"].includes(job.mailStatus) && !["Sent","Replied"].includes(job.outreach) ? '<button class="button" type="submit" value="review">Save and review email</button>' : "") : action("Open Gmail", "gmail", "external")}
     </div>
   </form>`);
 }
@@ -1291,7 +1315,7 @@ async function prepareBatch(form) {
       if (!state.jobs.some(item => item.id === job.id) || state.drafts[job.id]) continue;
       if (!save({ drafts: { ...state.drafts, [job.id]: { ...draft, email: job.email } } })) throw new Error("Couldn’t save the draft.");
       prepareJobs.delete(job.id);
-      sendJobs.add(job.id);
+      sendJobs.delete(job.id);
       completed++;
       const status = document.querySelector("#batch-status");
       if (status) status.textContent = `Prepared ${completed} of ${queue.length} drafts…`;
@@ -1318,12 +1342,18 @@ function reviewBatch(form) {
     return;
   }
   if (jobs.some(job=>draftIssue(job,state.drafts[job.id]))) {
-    notify("Replace the placeholders in your drafts before sending.");
+    notify("Check recipients, placeholders and résumé choices before sending.");
     return;
   }
   if (gmail.connected && !senderMatches(gmail.email)) return notify("Connect the application email saved in My profile or update it first.");
-  if (jobs.some(job=>job.review && (!attachmentFor(state,job,state.drafts[job.id]) ||
-      gmail.connected && job.review.sender!==gmail.email.toLowerCase())))
+  if (jobs.some(job=>{
+    const id=state.drafts[job.id].resumeId;
+    if (!id) return false;
+    const option=resumeOptions(state,job).find(o=>o.id===id);
+    return !option || gmail.connected && (job.review?.sender
+      ? job.review.sender.toLowerCase()!==gmail.email.toLowerCase()
+      : option.senders.length && !option.senders.includes(gmail.email.toLowerCase()));
+  }))
     return notify("Check the selected résumé and connect the original sender account.");
   sendLimit = limit;
   reviewSnapshot = {items: jobs.map(j=>({...state.drafts[j.id],id:j.id})), attachment:state.attachment, resumes:state.resumes, connectionId:gmail.connectionId};
@@ -1361,7 +1391,9 @@ async function sendBatch(form) {
   batchWorking = true;
   batchStatus = "Sending the approved batch…";
   try {
-    const { results } = await postJSON("gmail/send", { items: queue, limit: sendLimit, attachment: state.attachment, resumes:state.resumes, connectionId: form.dataset.connection });
+    const resumes=Object.fromEntries(queue.filter(item=>item.resumeId).map(item=>[item.resumeId,state.resumes[item.resumeId]]));
+    const attachment=queue.some(item=>!item.resumeId) ? state.attachment : null;
+    const { results } = await postJSON("gmail/send", { items: queue, limit: sendLimit, attachment, resumes, connectionId: form.dataset.connection });
     applyMailResults(results);
     const sent = results.filter(item => item.status === "sent").length;
     const problem = results.find(item => item.status !== "sent");
@@ -1388,6 +1420,7 @@ function exportDraft(channel) {
   to.required = false;
   if (!valid) return;
   const draft = formValues(form);
+  if (draft.holdContact) return notify("Verify the recipient and clear the hold first.");
   if (channel === "gmail") {
     window.open(`https://mail.google.com/mail/?${new URLSearchParams({
       ...(state.profile.sender ? {authuser:state.profile.sender} : {}), view: "cm", fs: "1", to: draft.email, su: draft.subject, body: draft.body,
@@ -1395,7 +1428,7 @@ function exportDraft(channel) {
     return;
   }
   const job=state.jobs.find(item=>item.id===form.dataset.id);
-  if (job?.review && draftIssue(job,draft)) return notify("Complete the bracketed fields first.");
+  if (draftIssue(job,draft)) return notify(draftIssue(job,draft));
   const message = makeMessage(draft, attachmentFor(state,job,draft));
   const url = URL.createObjectURL(new Blob([message], { type: "message/rfc822" }));
   const link = document.createElement("a");
@@ -1438,7 +1471,9 @@ document.addEventListener("click", event => {
   }
   if (name==="review-import") document.getElementById("review-input").click();
   if (name==="review-pdf" && job) {
+    if (button.form?.elements.resumeId && !button.form.elements.resumeId.reportValidity()) return;
     const file=attachmentFor(state,job,button.form ? formValues(button.form) : state.drafts[job.id]);
+    if (!file) return notify("Choose a résumé first.");
     const link=document.createElement("a");
     link.href=URL.createObjectURL(new Blob([Uint8Array.from(atob(file.data),c=>c.charCodeAt(0))],{type:/\.pdf$/i.test(file.name)?"application/pdf":"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}));
     link.download=file.name;
@@ -1602,7 +1637,7 @@ document.addEventListener("input", event => {
       const job=state.jobs.find(j=>j.id===row.dataset.draftRow);
       const draft=state.drafts[job.id];
       row.hidden=![job.company,job.title,draft?.subject,draft?.email].join(" ").toLowerCase().includes(query) ||
-        !(filter==="All drafts" || filter===job.review?.track || filter===job.review?.channel ||
+        !(filter==="All drafts" || filter===(job.review?.track || resumeTrack(job.title)) || filter===job.review?.channel ||
           filter==="Sent" && job.outreach==="Sent" || filter==="Needs details" && draft && draftIssue(job,draft));
       if (row.hidden && sendJobs.delete(job.id) && row.querySelector("[data-send]")) row.querySelector("[data-send]").checked=false;
     }
@@ -1842,19 +1877,21 @@ function senderMatches(email) {
 }
 
 function contactNote(job,draft) {
+  const sourceURL=safeURL(draft.contactSource || "");
+  const evidence=sourceURL ? external("Contact source",sourceURL) : "";
   if (job.review) {
     const {channel,recipient,priority}=job.review;
     const issue=draftIssue(job,draft);
     const status=channel==="Portal + email" ? "Portal submission also required" :
       emailApplication(job,draft) ? "Email application · Applied after Gmail confirms" :
       recipient && recipient!==draft.email?.toLowerCase() ? "Recipient changed · outreach only" : "Outreach only";
-    return `<small class="match-note">${job.review.evidence ? h(job.review.evidence)+"<br>" : ""}${h([issue || (priority==="Hold" ? "Check details" : priority),status,attachmentFor(state,job,draft)?.name].filter(Boolean).join(" · "))}</small>`;
+    return `${evidence}<small class="match-note">${job.review.evidence ? h(job.review.evidence)+"<br>" : ""}${h([issue || (priority==="Hold" ? "Check details" : priority),status,attachmentFor(state,job,draft)?.name].filter(Boolean).join(" · "))}</small>`;
   }
   const source=contactFor(job);
   const matched=source && source.email===draft.email?.toLowerCase();
   const label=matched ? (source.direct ? "Email application · tracked as Applied after Gmail confirms sending" : source.kind+" · outreach only")
     : draft.email ? "Manually entered address · verify before sending" : "Apply on the employer site or add a published address";
-  return `<small class="match-note">${job.checkRegion?"Verify regional eligibility first. ":""}${h(label)}${matched ? `<br>Posting excerpt · ${h(source.evidence)}` : ""}</small>`;
+  return `${evidence}<small class="match-note">${job.checkRegion?"Verify regional eligibility first. ":""}${h([draftIssue(job,draft),label,attachmentFor(state,job,draft)?.name].filter(Boolean).join(" · "))}${matched ? `<br>Posting excerpt · ${h(source.evidence)}` : ""}</small>`;
 }
 
 const resumeSources=["Himalayas","Remote OK","Jobicy","Remotive","Ashby","Lever","Carrerlift","HN · Who is hiring?","LinkedIn","Internshala","Unstop","MyInternships.in","AICTE Internship Portal","Company career sites"];
@@ -1910,10 +1947,13 @@ function openMatches(savedOnly=false) {
     .map(job=>({job,contact:contactFor(job),fit:analyze(job,profile)}))
     : rankMatches(searchSnapshot.result.jobs,{...profile,roles:criteria.keywords||profile.roles},state.jobs,criteria.junior);
   const rows=savedOnly ? candidates : refine(candidates,filters);
-  queueRows=rows.map(row=>({...row, draft:{
-    ...applicationDraft(row.job,profile,attachmentFor(state,row.job),row.contact),
-    ...(row.job.review ? {resumeId:row.job.review.resumeId} : {})
-  }}));
+  queueRows=rows.map(row=>{
+    const resumeId=recommendedResume(state,row.job);
+    return {...row, draft:{
+      ...applicationDraft(row.job,profile,attachmentFor(state,row.job,{resumeId}),row.contact),
+      ...(resumeId ? {resumeId} : {})
+    }};
+  });
   const ready=queueRows.filter(r=>r.draft.email).length;
   showDialog(savedOnly ? "Prepare saved roles" : "Your résumé matches",`${savedOnly?"":refinementPanel()}<form id="match-queue" class="form-stack">
     <p><strong>${rows.length} new roles</strong> · ${ready} with an email · ${rows.length-ready} requiring a contact or form</p>
@@ -1928,7 +1968,7 @@ function openMatches(savedOnly=false) {
     </div>
     <div class="queue-list">${queueRows.map(({job,contact,fit,draft},index)=>`
       <article class="queue-item">
-        <label class="batch-item"><input name="roles" type="checkbox" value="${index}" ${index<5 && !job.checkRegion ? "checked" : ""}>
+        <label class="batch-item"><input name="roles" type="checkbox" value="${index}" ${(savedOnly ? prepareJobs.has(job.id) : index<5 && !job.checkRegion) ? "checked" : ""}>
           <span><strong>${h(job.title)}</strong><small class="muted">${h([job.company,job.location,job.source].filter(Boolean).join(" · "))}</small></span>
         </label>
         <p class="subtle">${h(fit.matched.length ? "Fit "+fit.score+"/100 · "+fit.matched.slice(0,6).join(", ") : "Title match · check requirements")} · ${h(payLabel(job.pay)||"Pay unlisted")} · ${job.postedAt ? h(dateLabel(job.postedAt)) : "Date unverified"}</p>
@@ -1964,13 +2004,7 @@ function saveApplications(form) {
   if (!save({jobs:[...additions,...state.jobs],drafts}))
     return form.querySelector(".form-error").textContent="Browser storage is full. Try fewer roles.";
   sendJobs.clear();
-  const recipients=new Set();
-  for (const [id,draft] of Object.entries(drafts)) {
-    if (!selection.some(row=>row.draft===draft && !row.job.checkRegion) || !draft.email ||
-        recipients.has(draft.email.toLowerCase()) || sendJobs.size>=sendLimit) continue;
-    sendJobs.add(id);
-    recipients.add(draft.email.toLowerCase());
-  }
+  for (const {job} of selection) prepareJobs.delete(job.id);
   queueRows=[];
   dialog.close();
   if (page==="outreach") render();
@@ -1992,7 +2026,7 @@ async function importPrivateReview(file) {
     const imported=readReview(await file.text(),base);
     if (!imported.jobs.length) return notify("All these listings are already saved.");
     const drafts=imported.jobs.filter(j=>imported.drafts[j.id]);
-    const holds=drafts.filter(j=>draftIssue(j,imported.drafts[j.id]));
+    const holds=drafts.filter(j=>baseIssue(j,imported.drafts[j.id]));
     const tracks=[...new Set(imported.jobs.map(j=>j.review.track))];
     showDialog("Import private review",`<div class="form-stack">
       <p><strong>${imported.jobs.length} opportunities · ${drafts.length} drafts · ${holds.length} need details</strong></p>
@@ -2095,9 +2129,9 @@ async function buildOutreach(form) {
   status.textContent="Matching your résumé and looking for public hiring contacts…";
   try {
     const {files,profiles}=await outreachProfiles();
-    const inferred=profiles.flatMap(p=>/machine learning/i.test(p.resumeText.slice(0,140))
+    const inferred=profiles.flatMap(p=>resumeTrack(p.track)==="AI/ML" || /machine learning/i.test(p.resumeText.slice(0,140))
       ? ["Machine Learning","AI Engineer","Artificial Intelligence","Data Science"]
-      : /full.stack/i.test(p.resumeText.slice(0,140)) ? ["Full Stack","Frontend","Backend","Software Engineer"] : suggestedRoles(p).slice(0,4));
+      : resumeTrack(p.track)==="Full stack" || /full.stack/i.test(p.resumeText.slice(0,140)) ? ["Full Stack","Frontend","Backend","Software Engineer"] : suggestedRoles(p).slice(0,4));
     const roles=searchRoles(prefs.roles || inferred.join(",")).slice(0,maxSearchRoles);
     if (!roles.length || prefs.companies.split(",").length>5) throw Error("Enter role keywords and up to five companies.");
     for (const p of profiles) p.roles=roles.join(", ");
@@ -2137,18 +2171,16 @@ async function buildOutreach(form) {
           priority:unpaid?"Unpaid":job.checkRegion?"Check region":manual?"Verify posting":"Review",evidence:contact.kind+" · "+contact.evidence}};
       if (existing) updated.set(id,item);
       else additions.push(item);
-      if (!manual && !draftIssue(item,draft)) ready.push(id);
+      if (!manual && !baseIssue(item,draft)) ready.push(id);
     }
     const count=updated.size+additions.length;
     if (!count) throw Error("These contacts are already in your workspace.");
     if (!save({jobs:[...additions,...base.jobs.map(j=>updated.get(j.id)||j)],drafts,resumes:files,outreachPrefs:prefs})) return;
     sendJobs.clear();
-    ready.forEach(id=>sendJobs.add(id));
     sendLimit=Number(prefs.limit);
-    batchStatus=coverage+"Checked "+result.scanned+" postings. Created "+(count-portalsSaved)+(count-portalsSaved===1?" draft. ":" drafts. ")+(portalsSaved?portalsSaved+" more saved in Applications. ":"")+ready.length+" selected for review. Nothing sent.";
+    batchStatus=coverage+"Checked "+result.scanned+" postings. Created "+(count-portalsSaved)+(count-portalsSaved===1?" draft. ":" drafts. ")+(portalsSaved?portalsSaved+" more saved in Applications. ":"")+ready.length+" ready for review. Nothing selected or sent.";
     render();
-    if (gmail.connected && ready.length) reviewBatch(null);
-    else document.querySelector("#draft-filter")?.scrollIntoView({block:"center"});
+    document.querySelector("#draft-filter")?.scrollIntoView({block:"center"});
     notify(batchStatus);
   } catch (error) { status.textContent=error.message; }
   finally { button.disabled=false; }

@@ -189,7 +189,8 @@ export async function resultsGmail(input) {
 export async function sendGmail(input) {
   if (active || changingAccount) throw new MailError("Wait for the current Gmail operation to finish.", 409);
   if (!connection || input.connectionId !== connection.id) throw new MailError("The Gmail connection changed. Review the batch again before sending.", 409);
-  const { items, limit, attachment } = input;
+  const { items, limit } = input;
+  const selected=item=>item?.resumeId ? input.resumes?.[item.resumeId] : input.attachment;
   if (!Array.isArray(items) || items.length < 1 || items.length > 25 || !Number.isInteger(limit) || limit < 1 || items.length > limit || limit > 25) {
     throw new MailError("Select 1–25 approved messages within your send limit.");
   }
@@ -197,6 +198,12 @@ export async function sendGmail(input) {
   const recipients = new Set();
   for (const item of items) {
     const { id, email, subject, body } = item || {};
+    const attachment=selected(item);
+    if (item?.holdContact || (item?.resumeId && !attachment)) throw new MailError("Review the recipient and selected résumé.");
+    if (attachment && (typeof attachment.name !== "string" || !/\.(pdf|docx)$/i.test(attachment.name) ||
+        typeof attachment.data !== "string" || attachment.data.length > 2_666_668 || !/^[a-z0-9+/]+={0,2}$/i.test(attachment.data))) {
+      throw new MailError("Re-upload your résumé before sending this batch.");
+    }
     if (typeof id !== "string" || !/^[\da-f-]{36}$/i.test(id) || !validEmail(email) ||
         typeof subject !== "string" || !subject.trim() || subject.length > 250 ||
         typeof body !== "string" || !body.trim() || body.length > 12000 ||
@@ -207,10 +214,6 @@ export async function sendGmail(input) {
     if (ids.has(id) || recipients.has(recipient)) throw new MailError("Select only one message per recipient in each batch.");
     ids.add(id);
     recipients.add(recipient);
-  }
-  if (attachment && (typeof attachment.name !== "string" || !/\.(pdf|docx)$/i.test(attachment.name) ||
-      typeof attachment.data !== "string" || attachment.data.length > 2_666_668 || !/^[a-z0-9+/]+={0,2}$/i.test(attachment.data))) {
-    throw new MailError("Re-upload your résumé before sending this batch.");
   }
   active = true;
   try {
@@ -223,7 +226,7 @@ export async function sendGmail(input) {
         continue;
       }
       const token = await accessToken();
-      const message = makeMessage(item, attachment, true);
+      const message = makeMessage(item, selected(item), true);
       ledger[item.id] = { status: "unconfirmed", detail: "Verify this message in Gmail Sent before sending again.", date: new Date().toISOString() };
       await writeLedger(ledger);
       let response;

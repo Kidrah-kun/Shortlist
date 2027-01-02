@@ -228,6 +228,7 @@ async function send({items, attachment, resumes, connectionId, limit}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 25 || !items.length || items.length > limit ||
       new Set(items.map(m=>m.email.trim().toLowerCase())).size !== items.length ||
       items.some(m => !/^[^\s,;<>@]+@[^\s,;<>@]+\.[^\s,;<>@]+$/.test(m.email))) throw Error("Check the recipient addresses and batch size.");
+  if (items.some(item=>item.holdContact)) throw Error("Verify held recipients before sending.");
   if (items.some(item=>item.resumeId && (!resumes?.[item.resumeId]?.data ||
     !/\.(pdf|docx)$/i.test(resumes[item.resumeId].name)))) throw Error("Missing résumé. Review your drafts again.");
   const session = account;

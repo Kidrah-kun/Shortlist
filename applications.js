@@ -1,4 +1,4 @@
-import { analyze, findEmails, safeURL } from "./jobs.js";
+import { analyze, findEmails, safeURL, resumeTrack } from "./jobs.js";
 import { identifyRoles } from "./resume.js";
 import { monthlyPay, matchesType, maxSearchRoles, searchRoles } from "./discovery.js";
 
@@ -13,7 +13,8 @@ export function suggestedRoles(profile) {
 // A posting can include security contacts, accommodations and fraud warnings.
 // Keep the evidence visible and never synthesize an address from a domain.
 export function contactFor(job) {
-  const content = String(job.description || "").slice(0,30000);
+  const content = String(job.description || "").slice(0,30000)
+    .replace(/((?:send|submit|share|forward|email|drop)[^\n@]{0,50}(?:cv|résumé|resume|application)[^\n@]{0,20}[:\-]?)\s*\n\s*(?=[\w.+-]+@)/gi,"$1 ");
   if (/do not (?:send|email|submit|contact)|no unsolicited|only (?:accept|consider) applications (?:through|via)|apply (?:only (?:via|through)|(?:via|through) .{1,40} only)|no recruiters|no (?:direct )?emails?|applications? (?:only )?(?:via|through) (?:the |our )?(?:portal|website) only/i.test(content)) return null;
   const candidates = [];
   for (const sentence of content.split(/\n+|(?<=[.!?])\s+/)) {
@@ -41,7 +42,7 @@ export function contactFor(job) {
 
 export function rankMatches(jobs, profile, saved, junior) {
   const seen = new Set(saved.map(j=>safeURL(j.url)).filter(Boolean));
-  const signature = j=>[j.company,j.title,j.location].map(s=>String(s||"").trim().toLowerCase()).join("|");
+  const signature = j=>[j.company,j.title,j.location].map(s=>String(s||"").trim().toLowerCase().replace(/[\s–—-]+/g," ")).join("|");
   const roles = new Set(saved.map(signature));
   const rows = [];
   for (const job of jobs) {
@@ -179,13 +180,17 @@ export function outreachMatches(jobs, profiles, saved, drafts, prefs) {
       if (job.checkRegion && !prefs.remote) continue;
       if (job.checkRegion && /india/i.test(prefs.place||"India") &&
           /remote\s*\((?:US|USA|EU|UK|canada)\b|only US|US (?:only|remote|work authori[zs]ation)|requires? (?:US|EU) citizenship/i.test(job.description.slice(0,500))) continue;
-      if (prefs.junior && /\b[3-9]\+ years\b/i.test(job.description)) continue;
+      if (prefs.junior && /\b(?:[3-9]|[1-9]\d)\+?\s+years\b/i.test(job.description)) continue;
+      if (prefs.junior && /\b(?:sde|engineer|developer)\s+(?:iii|iv|v|[3-9])\b/i.test(job.title)) continue;
+      if (/\b(?:certification program|training and certification|paid training course)\b/i.test(job.title)) continue;
+      const deadline=job.description?.match(/\b(?:apply by|deadline)\s*:?\s*(20\d\d-\d\d-\d\d)\b/i)?.[1];
+      if (deadline && Date.parse(deadline+"T23:59:59Z")<Date.now()) continue;
       if (/\b(?:seeking work|looking for work|for hire)\b/i.test(job.company) ||
           /\b(?:training|registration|application|processing) fees? (?:of|payable)|(?:pay|deposit)\s*(?:₹|rs\.?\s*)\d|no longer hiring|applications closed/i.test(job.description)) continue;
       if (prefs.junior && /\b(?:[3-9]|[1-9]\d)\+?\s*(?:years?|yrs?) (?:of )?(?:professional )?experience/i.test(job.description)) continue;
       const key=job.url;
-      const trackFit=/\b(?:AI|ML|LLM|NLP|machine learning|data scien\w*|artificial intelligence)\b/i.test(job.title) ?
-        /\b(?:AI|ML|machine learning)\b/i.test(profile.track) : /full.?stack|software|web/i.test(profile.track);
+      const track=resumeTrack(job.title);
+      const trackFit=track && track===resumeTrack(profile.track);
       matches.push({...row,profile,priority:row.priority+(trackFit?35:0)+(talent(row)?4:0)-(job.checkRegion?30:0),key});
     }
   }

@@ -174,7 +174,56 @@ export function attachmentFor(state,job,draft) {
 
 export function draftIssue(job,draft) {
   if (!draft?.email) return "Missing recipient";
+  if (draft.holdContact) return "Verify recipient before sending";
   if (/\[[^\]\n]+\]/.test(draft.subject+"\n"+draft.body)) return "Complete bracketed fields";
   if (job.review && !draft.resumeId) return "Choose a résumé";
   return "";
+}
+
+// Prefer the role title. A company building AI products can still need a web developer.
+export function resumeTrack(value="") {
+  const text=value.replace(/_/g," ");
+  if (/\b(?:full[ -]?stack|MERN|front[ -]?end|back[ -]?end|web develop\w*|react|node\.?js)\b/i.test(text)) return "Full stack";
+  if (/\b(?:AI|ML|LLMs?|NLP|GenAI|MLOps|machine learning|deep learning|computer vision|data scien\w*|artificial intelligence)\b/i.test(text)) return "AI/ML";
+  if (/\b(?:software (?:engineering|engineer|developer)|SDE|SWE)\b/i.test(text)) return "Full stack";
+  return "";
+}
+
+export function resumeOptions(state,job) {
+  const owner=(job.review?.sender || state.profile?.sender || "").toLowerCase();
+  return Object.entries(state.resumes || {}).flatMap(([id,file])=>{
+    if (!file?.data || file.profileCopy && file.data!==state.attachment?.data && id!==job.review?.resumeId) return [];
+    const reviews=state.jobs.filter(j=>j.review?.resumeId===id).map(j=>j.review);
+    const senders=[...new Set(reviews.map(r=>r.sender?.toLowerCase()).filter(Boolean))];
+    if (owner && senders.length && !senders.includes(owner)) return [];
+    return [{id,file,senders,track:resumeTrack(reviews[0]?.track) || resumeTrack(file.name)}];
+  });
+}
+
+export function recommendedResume(state,job) {
+  if (job.review?.resumeId) return job.review.resumeId;
+  const choices=resumeOptions(state,job);
+  const owners=new Set(choices.flatMap(c=>c.senders));
+  if (owners.size>1) return "";
+  if (choices.length===1) return choices[0].id;
+  const track=resumeTrack(job.title) || resumeTrack(job.description);
+  const matching=choices.filter(c=>track && c.track===track);
+  return matching.length===1 ? matching[0].id : "";
+}
+
+// Persist the exact ID used in preview, export and Gmail, including pre-existing drafts.
+export function assignResumes(state) {
+  if (!state.resumes) return state;
+  const drafts={...state.drafts};
+  let changed=false;
+  for (const job of state.jobs) {
+    const draft=drafts[job.id];
+    if (!draft || draft.resumeId || ["Sent","Replied"].includes(job.outreach) ||
+        ["sent","unconfirmed"].includes(job.mailStatus)) continue;
+    const resumeId=recommendedResume(state,job);
+    if (!resumeId) continue;
+    drafts[job.id]={...draft,resumeId};
+    changed=true;
+  }
+  return changed ? {...state,drafts} : state;
 }
