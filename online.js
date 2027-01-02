@@ -315,17 +315,17 @@ async function publicSearch(data,signal) {
     if (result.error) throw Error(result.error);
     if (Array.isArray(result.jobs)) return result;
   }
-  // Some clients cannot complete POST requests. A JSON module loads through
+  // Some clients cannot complete POST requests. A data module loads through
   // the browser resource loader, with no executable content from job feeds.
   const filters=JSON.stringify(publicFilters(data));
-  const url="/public-listings.json?"+new URLSearchParams({filters,v:String(Date.now())});
+  const url="/public-listings.js?"+new URLSearchParams({filters,v:String(Date.now())});
   const limit=AbortSignal.timeout(timeout);
   const stop=signal ? AbortSignal.any([signal,limit]) : limit;
   stop.throwIfAborted();
   let cancel;
   try {
     const {default:result}=await Promise.race([
-      import(url,{with:{type:"json"}}),
+      import(url),
       new Promise((_,reject)=>{
         cancel=()=>reject(stop.reason);
         stop.addEventListener("abort",cancel,{once:true});
@@ -335,7 +335,7 @@ async function publicSearch(data,signal) {
   } catch {
     if (signal?.aborted) throw signal.reason;
   } finally { stop.removeEventListener("abort",cancel); }
-  throw Error(unavailable);
+  throw Error(unavailable+" (Public feed unavailable.)");
 }
 
 export async function request(endpoint, options) {

@@ -348,3 +348,14 @@ test("read-only search resource requires same-origin and strips all non-public f
   assert.equal(await get("discover","cross-site"),403);
   assert.equal(await get("draft","same-origin"),405);
 });
+
+test("public module encodes untrusted listing text as data",async t=>{
+  const title='</script> \"; throw Error("unexpected") //';
+  t.mock.method(globalThis,"fetch",async()=>Response.json({items:[{title,organization:"Example",id:"123",location:"India",description:"React"}]}));
+  const res={setHeader(){},status(n){assert.equal(n,200);return this},send(body){return body}};
+  const query={sources:["AICTE Internship Portal"],includeUndated:true};
+  const source=await handle({url:"/public-listings.js?filters="+encodeURIComponent(JSON.stringify(query)),method:"GET",headers:{"sec-fetch-site":"same-origin"}},res);
+  assert.ok(!source.includes("</script>"));
+  const result=JSON.parse(JSON.parse(source.slice("export default JSON.parse(".length,-2)));
+  assert.equal(result.jobs[0].title,title);
+});

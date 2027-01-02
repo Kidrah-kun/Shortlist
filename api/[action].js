@@ -13,10 +13,16 @@ export default async function handle(req, res) {
     const duration = Math.round(performance.now()-start);
     res.setHeader("Server-Timing","app;dur="+duration);
     if (process.env.VERCEL) console.info({route:Object.hasOwn(routes,action)?action:"unknown",status,duration});
+    if (status===200 && path==="public-listings.js" && req.method==="GET") {
+      res.setHeader("Content-Type","text/javascript; charset=utf-8");
+      res.setHeader("Cross-Origin-Resource-Policy","same-origin");
+      // The entire feed is a single escaped string literal, never executable listing text.
+      return res.status(200).send("export default JSON.parse("+JSON.stringify(JSON.stringify(data)).replaceAll("<","\\u003c")+");");
+    }
     return res.status(status).json(data);
   };
   const path = new URL(req.url, "https://shortlist.invalid").pathname.split("/").pop();
-  const action=path==="public-listings.json" && req.method==="GET" ? "discover" : path;
+  const action=["public-listings.js","public-listings.json"].includes(path) && req.method==="GET" ? "discover" : path;
   if (!Object.hasOwn(routes, action)) return reply(404, {error:"Unknown operation."});
   const resource=action==="discover" && req.method==="GET";
   if (!resource && req.method !== "POST") return reply(405, {error:"POST required."});

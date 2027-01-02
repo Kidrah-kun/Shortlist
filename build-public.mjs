@@ -21,3 +21,13 @@ for (const [source, filename] of [
 
 await cp("node_modules/jose/dist/webapi", "dist/jose", {recursive:true});
 await copyFile("node_modules/jose/LICENSE.md", "dist/jose/LICENSE.md");
+
+// Invalidate the full browser module graph on production releases.
+const revision=process.env.VERCEL_GIT_COMMIT_SHA;
+if (/^[a-f0-9]{40}$/.test(revision)) {
+  for (const name of ["index.html","app.js","online.js","applications.js","jobs.js","resume.js"]) {
+    const file="dist/"+name;
+    const source=await readFile(file,"utf8");
+    await writeFile(file,source.replace(/"(\.\/[a-z-]+\.js)"/g,'"$1?v='+revision+'"'));
+  }
+}
