@@ -319,7 +319,7 @@ async function aicteSearch(keywords, place, days, now, mode) {
 }
 
 async function readBoardPage(url, label) {
-  const response = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10000) });
+  const response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10000) });
   if (!response.ok) throw new Error(`${label} public listings returned HTTP ${response.status}.`);
   return { document: fromHtml(await response.text(), {fragment:true}), date: Date.parse(response.headers.get("date")) || Date.now() };
 }
@@ -447,7 +447,7 @@ async function internshalaSearch({ role, place, type, mode: searchMode }) {
   return nested.flat();
 }
 
-async function myInternshipsSearch({ role, place, type, now, days }) {
+async function myInternshipsSearch({ roles, place, type, now, days }) {
   const source = "MyInternships.in";
   if (!["Any", "Internship"].includes(type)) return [];
   const base = "https://myinternships.in";
@@ -457,7 +457,7 @@ async function myInternshipsSearch({ role, place, type, now, days }) {
     const href = card.properties.href;
     if (!/\/internships\/(?:[\da-f]{24}|[^/]+-[\da-f]{6,})\/?$/i.test(href)) return [];
     const title = content(card, "h2,h3,h4");
-    if (!title || !relevant(role, title)) return [];
+    if (!title || (roles.length && !roles.some(term=>relevant(term,title)))) return [];
     const cardText = nodeText(card).replace(/\s+/g, " ");
     if (!/^india$/i.test(place) && !relevantPlace(place, cardText, workMode(cardText))) return [];
     const labels = selectAll("span", card).map(el => nodeText(el).trim());
@@ -607,28 +607,35 @@ async function search(input) {
   } else if (aicte) coverage.get("AICTE Internship Portal").status = "Internships only";
   const livePortals = selected.filter(([name]) => Object.hasOwn(publicSources, name));
   const publicJobs = Promise.all(livePortals.map(async ([name]) => {
-    const queries = roles.length ? roles : [""];
+    const queries = name==="MyInternships.in" ? [""] : roles.length ? roles : [""];
     const results = [];
     let succeeded = 0;
+    const issues=new Set();
     for (let index = 0; index < queries.length; index += 2) {
-      const batch = await Promise.allSettled(queries.slice(index, index + 2).map(role => publicSources[name]({ role, place, days, type, mode, now })));
+      const batch = await Promise.allSettled(queries.slice(index, index + 2).map(role => publicSources[name]({ role, roles, place, days, type, mode, now })));
       for (const item of batch) {
         if (item.status === "fulfilled") {
           results.push(...item.value);
           if (contactSearch && !expired) partialRows.push(...item.value);
           succeeded++;
+        } else {
+          const error=item.reason;
+          const code=error?.message?.match(/HTTP [0-9]{3}/)?.[0] ||
+            (error?.name==="TimeoutError" ? "timeout" : error?.cause?.code || error?.name || "unreachable");
+          issues.add(/^[A-Za-z0-9_ ]{1,40}$/.test(code) ? code : "unreachable");
         }
       }
-      if (expired || !succeeded && batch.every(item => item.status === "rejected")) break;
+      if (issues.has("HTTP 429") || expired || !succeeded && batch.every(item => item.status === "rejected")) break;
     }
     coverage.get(name).status = succeeded === queries.length ? "Public listings searched" : succeeded ? "Some roles searched" : "Public source unavailable";
+    if (issues.size) coverage.get(name).status+=" ("+[...issues].join(", ")+")";
     return results;
   })).then(rows => rows.flat());
   if (!contactSearch) tasks.push(publicJobs);
   const indexedPortals = selected.filter(([name]) => ![hiringSource,"AICTE Internship Portal", ...Object.keys(publicSources)].includes(name));
   if (brave || google) {
     await publicJobs;
-    indexedPortals.push(...livePortals.filter(([name]) => coverage.get(name).status === "Public source unavailable"));
+    indexedPortals.push(...livePortals.filter(([name]) => coverage.get(name).status.startsWith("Public source unavailable")));
   }
   if (brave && indexedPortals.length) {
     // Space requests out to work with low-rate plans; indexed resolution runs in parallel.
