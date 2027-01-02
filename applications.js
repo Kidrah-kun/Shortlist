@@ -151,10 +151,18 @@ export function outreachMatches(jobs, profiles, saved, drafts, prefs) {
   const matches=[];
   const visited=new Set();
   for (const profile of profiles) {
+    const grad=Number(prefs.graduation || profile.resumeText?.match(/\b(20\d{2})\s*\(expected\)/i)?.[1]);
     const rows=rankMatches(jobs,profile,saved.filter(j=>priorURLs.has(j.url)),prefs.junior);
     for (const row of rows) {
       const {job,contact,fit}=row;
-      if (!contact || excluded.has(contact.email) || !fit.matched.length) continue;
+      if (!contact && (!prefs.includePortals || people.length || job.checkRegion || job.description?.includes("@") ||
+          (prefs.contact && prefs.contact!=="Any hiring contact") || saved.some(j=>j.url===job.url))) continue;
+      if (excluded.has(contact?.email) || !fit.matched.length) continue;
+      const batch=job.description?.match(/\b(?:eligible )?batch(?:es)?[: ]+((?:20\d{2})(?:(?:\s*[,/–-]\s*| and | to | or )20\d{2})*)/i)?.[1];
+      if (grad && batch) {
+        const years=batch.match(/20\d{2}/g).map(Number);
+        if (!years.includes(grad) && !(/[–-]| to /.test(batch) && grad>=years[0] && grad<=years.at(-1))) continue;
+      }
       if (priorURLs.has(job.url) || /^(?:remote|hiring|we.re hiring)\b/i.test(job.title)) continue;
       const roleWords=s=>s.toLowerCase().replace(/(front|back)[ -]end/g,"$1end").replace(/full[ -]?stack/g,"fullstack").match(/[a-z0-9+#]+/g)||[];
       const title=roleWords(job.title);
@@ -181,9 +189,9 @@ export function outreachMatches(jobs, profiles, saved, drafts, prefs) {
       matches.push({...row,profile,priority:row.priority+(trackFit?35:0)+(talent(row)?4:0)-(job.checkRegion?30:0),key});
     }
   }
-  return matches.sort((a,b)=>b.priority-a.priority).filter(row=>{
-    if (excluded.has(row.contact.email) || visited.has(row.key)) return false;
-    excluded.add(row.contact.email);
+  return matches.sort((a,b)=>Number(!!b.contact)-Number(!!a.contact) || b.priority-a.priority).filter(row=>{
+    if (excluded.has(row.contact?.email) || visited.has(row.key)) return false;
+    if (row.contact) excluded.add(row.contact.email);
     visited.add(row.key);
     return true;
   }).slice(0,Math.max(1,Math.min(25,Number(prefs.limit)||5)));

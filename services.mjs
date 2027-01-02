@@ -470,7 +470,31 @@ async function myInternshipsSearch({ role, place, type, now, days }) {
   }).slice(0, 18);
 }
 
+// Associate only the public Email link on the same listing card as the title.
+// Do not infer addresses or read hidden application data.
+async function carrerliftSearch({role,place}) {
+  const source="Carrerlift", base="https://www.carrerlift.in";
+  const {document,date}=await readBoardPage(base+"/jobs?"+new URLSearchParams({q:role}),source);
+  const cards=selectAll('div[aria-busy="false"] > div > div',document);
+  return cards.flatMap(card=>{
+    const heading=select("h2 a",card);
+    const url=listingURL(heading?.properties.href,base,source);
+    const title=content(card,"h2 a");
+    const company=content(card,"p");
+    const [location,pay,employmentType,batch]=selectAll("dd",card).map(node=>nodeText(node).trim());
+    if (!url || !title || !company || !location || !relevantPlace(place,location,workMode(location))) return [];
+    const links=selectAll('a[href^="mailto:"]',card).filter(link=>/^email$/i.test(nodeText(link).trim()));
+    const email=links.length===1 && links[0].properties.href.match(/^mailto:([\w.+-]+@[\w.-]+\.[a-z]+)$/i)?.[1];
+    const lines=selectAll("p",card).map(node=>nodeText(node).trim());
+    const summary=lines.find(line=>/^(about the role|what you|responsibilities|job description)/i.test(line)) || "";
+    const description=[summary,batch,pay,email && "Application contact: "+email].filter(Boolean).join("\n");
+    return [{source,title,company,url,location,employmentType,description,checked:true,mode:workMode(location),
+      postedAt:relativePosting(lines[3]||"",date)}];
+  });
+}
+
 const publicSources = {
+  Carrerlift: carrerliftSearch,
   LinkedIn: linkedInSearch, Unstop: unstopSearch, Internshala: internshalaSearch,
   "MyInternships.in": myInternshipsSearch,
 };
@@ -550,6 +574,8 @@ async function search(input) {
   const google = publicOnly ? "" : providerKey(keys, "gemini");
   const coverage = new Map(selected.map(([name]) => [name, { name, status: brave || google ? "Not reached" : "Needs search key", found: 0 }]));
   let suggestions = "";
+  const partialRows=[];
+  let expired=false;
   const publicFeeds = selected.some(([name]) => name === "Company career sites") ? greenhouseBoards : [];
   if (publicFeeds.length) coverage.get("Company career sites").status = "Live feeds requested";
   const tasks = publicFeeds.map(board => publicBoard(board, place, roles, now).catch(error => {
@@ -567,15 +593,18 @@ async function search(input) {
   }
   const aicte = selected.some(([name]) => name === "AICTE Internship Portal");
   if (aicte && (type === "Any" || type === "Internship")) {
-    tasks.push(Promise.allSettled((targets.length ? targets : roles.length ? roles : [""]).map(role => aicteSearch(role, place, days, now, mode))).then(feeds => {
+    const feedsByRole=(targets.length ? targets : roles.length ? roles : [""]).map(role =>
+      aicteSearch(role, place, days, now, mode).then(rows=>{
+        if (contactSearch && !expired) partialRows.push(...rows);
+        return contactSearch ? [] : rows;
+      }));
+    tasks.push(Promise.allSettled(feedsByRole).then(feeds => {
       const fulfilled = feeds.filter(feed => feed.status === "fulfilled");
       coverage.get("AICTE Internship Portal").status = !fulfilled.length ? "Unavailable" : fulfilled.length < feeds.length ? "Some roles searched" : "Live feed searched";
       feeds.filter(feed => feed.status === "rejected").forEach(feed => messages.push(feed.reason.message));
       return fulfilled.flatMap(feed => feed.value);
     }));
   } else if (aicte) coverage.get("AICTE Internship Portal").status = "Internships only";
-  const partialRows=[];
-  let expired=false;
   const livePortals = selected.filter(([name]) => Object.hasOwn(publicSources, name));
   const publicJobs = Promise.all(livePortals.map(async ([name]) => {
     const queries = roles.length ? roles : [""];
@@ -690,10 +719,17 @@ async function search(input) {
     return [{ ...row, postedAt: postedAt || "", description: text(row.description, 27000), relatedRole }];
   }).sort((a, b) => b.postedAt.localeCompare(a.postedAt));
   if (contactSearch) {
-    const jobs=results.filter(job=>!targets.length || targets.some(name=>job.company.toLowerCase().includes(name)))
-      .filter(job=>contactFor(job)).slice(0,100);
+    const scoped=results.filter(job=>!targets.length || targets.some(name=>job.company.toLowerCase().includes(name)));
+    const jobs=scoped.filter(job=>contactFor(job)).slice(0,100);
+    if (input.includePortals===true) {
+      jobs.push(...scoped.filter(job=>!job.description.includes("@") && !job.checkRegion &&
+        job.source!==hiringSource && requestedRoles.some(role=>titleMatchesRole(job.title,role)))
+        .slice(0,100-jobs.length));
+    }
     for (const job of jobs) coverage.get(job.source).found++;
-    return {jobs,coverage:[...coverage.values()],warnings:[...new Set(messages)],scanned:results.length,partial:expired};
+    const unavailable=[...coverage.values()].filter(c=>/unavailable|some roles|not reached/i.test(c.status)).map(c=>c.name);
+    return {jobs,coverage:[...coverage.values()],warnings:[...new Set(messages)],scanned:results.length,
+      partial:expired || unavailable.length>0,unavailable};
   }
   const firstFromEachSource = new Map();
   for (const job of results) {

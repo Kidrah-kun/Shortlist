@@ -268,6 +268,55 @@ async function send({items, attachment, resumes, connectionId, limit}) {
   } finally { sending = false; }
 }
 
+// Only anonymous searches are safe to replay. Never retry mail or provider calls.
+function publicSearchXHR(body,signal,timeout) {
+  return new Promise((resolve,reject)=>{
+    const req=new XMLHttpRequest();
+    req.open("POST","/api/discover");
+    req.responseType="json";
+    req.timeout=timeout;
+    req.setRequestHeader("Content-Type","application/json");
+    const abort=()=>req.abort();
+    signal?.throwIfAborted();
+    signal?.addEventListener("abort",abort,{once:true});
+    req.onloadend=()=>signal?.removeEventListener("abort",abort);
+    req.onload=()=>resolve({status:req.status,result:req.response});
+    req.onerror=req.ontimeout=req.onabort=()=>reject(Error("Job search connection interrupted."));
+    req.send(body);
+  });
+}
+
+async function publicSearch(data,signal) {
+  const body=JSON.stringify({...data,keys:{}});
+  const timeout=data.contactSearch ? 36000 : 65000;
+  const unavailable="Couldn’t reach the job service. Check your connection and try again. Your saved applications are unchanged.";
+  const attempts=[
+    async()=>{
+      const timer=AbortSignal.timeout(timeout);
+      const response=await fetch("/api/discover",{method:"POST",headers:{"Content-Type":"application/json"},
+        body,cache:"no-store",redirect:"error",signal:signal ? AbortSignal.any([signal,timer]) : timer});
+      return {status:response.status,result:await response.json().catch(()=>null)};
+    },
+    ()=>publicSearchXHR(body,signal,timeout)
+  ];
+  for (const attempt of attempts) {
+    if (signal?.aborted) throw signal.reason;
+    let reply;
+    try { reply=await attempt(); }
+    catch {
+      if (signal?.aborted) throw signal.reason;
+      continue;
+    }
+    const {status,result}=reply;
+    if (status===429) throw Error("Too many searches. Try again in a minute.");
+    if (status>=400 && status<500) throw Error(result?.error || "Check the search filters and try again.");
+    if (status>=500 || !result || !status) continue;
+    if (result.error) throw Error(result.error);
+    if (Array.isArray(result.jobs)) return result;
+  }
+  throw Error(unavailable);
+}
+
 export async function request(endpoint, options) {
   if (endpoint === "resume") return extract(options.body);
   const data = JSON.parse(options.body);
@@ -288,6 +337,8 @@ export async function request(endpoint, options) {
   if (!["discover","draft","resume-roles"].includes(endpoint)) throw Error("Unknown operation.");
   const needed = endpoint !== "discover" ? [data.provider] :
     data.publicOnly ? [] : ["brave","gemini",...(data.includeRelated ? ["groq"] : [])];
+  if (endpoint==="discover" && (data.publicOnly===true || !needed.some(k=>keys.has(k))))
+    return publicSearch({...data,publicOnly:true},options.signal);
   const response = await fetch("/api/"+endpoint, {method:"POST", ...options, redirect:"error", cache:"no-store",
     body:JSON.stringify({...data,keys:Object.fromEntries(needed.map(k=>[k,keys.get(k)]))})});
   const result = await response.json().catch(()=>({error:"The search service is busy. Retry with fewer sources."}));

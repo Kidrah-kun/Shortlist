@@ -16,6 +16,7 @@ export const portals = [
   ["Cutshort", "cutshort.io", "/jobs", /\/job\/[^/]+\/[^/]+/],
   ["Hirist", "hirist.tech", "/", /\/j\/[^/]+/],
   ["Company career sites", "greenhouse.io", "", /\/jobs\/\d+/],
+  ["Carrerlift", "carrerlift.in", "/jobs", /^\/jobs\/[a-z0-9-]+-[a-f0-9]{8}\/?$/i],
   ["Lever", "jobs.lever.co", "", /\/[^/]+\/[a-f0-9-]{36}/i],
   ["Ashby", "jobs.ashbyhq.com", "", /\/[^/]+\/[a-f0-9-]{36}/i],
 ];

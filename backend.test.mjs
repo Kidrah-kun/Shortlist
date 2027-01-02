@@ -285,3 +285,50 @@ test("finder matches the attachment and skips prior addresses, unsuitable jobs a
   for(const changes of [{title:"Sales Executive"},{description:role.description+" 5 years of experience"},{description:role.description+" Registration fee of Rs 500"},{checkRegion:true,description:role.description+" US only"}])
     assert.equal(outreachMatches([{...listing,...changes}],profiles,[],{},prefs).length,0);
 });
+
+test("public search recovers from blocked fetch without sending provider keys or retrying a rate limit",async t=>{
+  const {request:online}=await import("./online.js");
+  const original=globalThis.XMLHttpRequest;
+  let calls=0;
+  globalThis.XMLHttpRequest=class {
+    open(method,url) {assert.equal(method,"POST");assert.equal(url,"/api/discover");}
+    setRequestHeader(name,value) {assert.equal(value,"application/json");}
+    send(body) {
+      calls++;
+      assert.deepEqual(JSON.parse(body).keys,{});
+      this.status=200;
+      this.response={jobs:[role]};
+      this.onload();this.onloadend();
+    }
+  };
+  t.after(()=>{if(original) globalThis.XMLHttpRequest=original;else delete globalThis.XMLHttpRequest;});
+  const opts={body:JSON.stringify({publicOnly:true,keywords:"Frontend Developer",keys:{brave:"test"}})};
+  const fetchMock=t.mock.method(globalThis,"fetch",async()=>{throw TypeError("Failed to fetch");});
+  assert.deepEqual((await online("discover",opts)).jobs,[role]);
+  fetchMock.mock.mockImplementation(async()=>new Response("Service unavailable",{status:503}));
+  assert.deepEqual((await online("discover",opts)).jobs,[role]);
+  fetchMock.mock.mockImplementation(async()=>Response.json({error:"slow down"},{status:429}));
+  await assert.rejects(online("discover",opts),/Too many searches/);
+  await assert.rejects(online("discover",{...opts,signal:AbortSignal.abort()}),/abort/i);
+  assert.equal(calls,2);
+});
+
+test("public board contact and portal matches stay tied to individual postings and graduating batches",async t=>{
+  const card=(id,batch,email="")=>`<div><p>Company ${id}</p><h2><a href="/jobs/frontend-developer-${id}">Frontend Developer</a></h2>
+    <p>Company · India</p><p>Paid</p><p>Today</p>
+    <dl><dd>India</dd><dd>Paid</dd><dd>Internship</dd><dd>Batch ${batch}</dd></dl>
+    <p>About the role: React and JavaScript.</p>${email && '<a href="mailto:'+email+'">Email</a>'}</div>`;
+  t.mock.method(globalThis,"fetch",async()=>new Response('<div aria-busy="false"><div>'+
+    card("11111111","2026–2028","apply@example.test")+card("22222222","2027","wrong@example.test")+
+    card("33333333","2028")+'</div></div>'));
+  const query={sources:["Carrerlift"],keywords:"Frontend",publicOnly:true,contactSearch:true,includePortals:true};
+  const [status,data]=await request("discover",query);
+  assert.equal(status,200);
+  assert.equal(data.jobs.length,3);
+  const rows=outreachMatches(data.jobs,profiles,[],{},{graduation:"2028",includePortals:true});
+  assert.equal(rows.length,2);
+  assert.equal(rows[0].contact.email,"apply@example.test");
+  assert.equal(rows[1].contact,null);
+  assert.equal(outreachMatches(data.jobs,profiles,[],{},{graduation:"2028"}).length,1);
+  assert.equal((await request("discover",{...query,includePortals:false}))[1].jobs.length,2);
+});
