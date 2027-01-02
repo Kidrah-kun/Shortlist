@@ -359,3 +359,48 @@ test("public module encodes untrusted listing text as data",async t=>{
   const result=JSON.parse(JSON.parse(source.slice("export default JSON.parse(".length,-2)));
   assert.equal(result.jobs[0].title,title);
 });
+
+test("free feeds enforce host, date, geography and role filters and share simultaneous searches",async t=>{
+  const now=new Date().toISOString();
+  const base={title:"Full-stack Developer",companyName:"Example",locationRestrictions:["India"],guid:"https://himalayas.app/companies/example/jobs/web",pubDate:Date.now()/1000};
+  let calls=0;
+  t.mock.method(globalThis,"fetch",async url=>{
+    calls++;
+    const host=new URL(url).hostname;
+    if(host==="himalayas.app")return Response.json({jobs:[base,{...base,guid:"https://evil.test/companies/example/jobs/web"},
+      {...base,guid:base.guid+"2",locationRestrictions:["USA"]},{...base,guid:base.guid+"3",expiryDate:1}]});
+    if(host==="api.lever.co")return Response.json([{text:base.title,hostedUrl:"https://jobs.lever.co/cred/12345678-1234-1234-1234-123456789012",createdAt:Date.now(),categories:{location:"Bengaluru"}}]);
+    if(host==="api.ashbyhq.com")return Response.json({jobs:[{title:base.title,jobUrl:"https://jobs.ashbyhq.com/sarvam/12345678-1234-1234-1234-123456789012",location:"Delhi",publishedAt:now}]});
+    if(host==="remoteok.com")return Response.json([{legal:"Terms"},{position:base.title,url:"https://remoteok.com/remote-jobs/123",company:"Example",location:"Worldwide",date:now}]);
+    if(host==="jobicy.com")return Response.json({jobs:[{jobTitle:base.title,companyName:"Example",url:"https://jobicy.com/jobs/12-test",jobGeo:"India",pubDate:now}]});
+    if(host==="remotive.com")return Response.json({jobs:[{title:base.title,company_name:"Example",url:"https://remotive.com/remote-jobs/software-dev/web",candidate_required_location:"Worldwide",publication_date:now}]});
+    throw Error("Unexpected host");
+  });
+  const query={publicOnly:true,keywords:"Full Stack",sources:["Remote OK","Jobicy","Himalayas","Remotive","Lever","Ashby"]};
+  const runs=await Promise.all([request("discover",query),request("discover",query)]);
+  for(const [status,r] of runs){
+    assert.equal(status,200);
+    assert.equal(r.jobs.length,6);
+    assert.equal(new Set(r.jobs.map(j=>j.source)).size,6);
+  }
+  assert.equal(calls,6);
+});
+test("MyInternships reads one directory for multiple roles and parses absolute dates",async t=>{
+  const stamp=new Date().toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"});
+  const mock=t.mock.method(globalThis,"fetch",async url=> {
+    if(!url.endsWith("/internships"))return new Response("<html>Listing</html>");
+    return new Response(`<a href="/internships/123456789012345678901234"><span>Example</span><h3>Full-stack Intern</h3><span>Posted ${stamp}</span></a>`);
+  });
+  const [,r]=await request("discover",{publicOnly:true,keywords:"Full Stack, AI",sources:["MyInternships.in"]});
+  assert.equal(r.jobs.length,1);
+  assert.equal(mock.mock.calls.filter(c=>c.arguments[0].endsWith("/internships")).length,1);
+});
+test("rate limits stop further board queries without losing completed results",async t=>{
+  const mock=t.mock.method(globalThis,"fetch",async()=>new Response("",{status:429}));
+  const query={publicOnly:true,keywords:"Machine Learning, Software Developer",sources:["Carrerlift"]};
+  for(const term of ["India","Delhi"]){
+    const [,r]=await request("discover",{...query,place:term});
+    assert.match(r.coverage[0].status,/HTTP 429/);
+  }
+  assert.equal(mock.mock.calls.length,1);
+});

@@ -32,6 +32,12 @@ Résumé matching sends role terms and search filters to the search service. Loc
 
 The extension has access to the active tab on click. Save listing includes up to 4,000 characters of selected text in a URL fragment. Avoid selecting personal information. Browser history may retain that fragment. Contact details held by the extension are separate from the web profile.
 
+## Free job coverage
+
+Shortlist searches Remote OK, Jobicy, Himalayas and Remotive, plus direct listings from CRED on Lever and Sarvam on Ashby. Each result links to the original posting. These sources supplement Greenhouse, AICTE, HN and the public Indian boards. Select sources under **Find opportunities → Job boards and sources**. Existing saved filters retain their selections.
+
+When a board refuses requests or limits traffic, Shortlist pauses queries to that board for five minutes on the current server instance. Recent results for the same filters may be reused for up to an hour and are labelled during outages. Direct board links remain available. Coverage depends on board access, listing dates and geography. Portal listings can be saved without generating email addresses.
+
 ## Online workspace
 
 - **Discover** runs on Vercel Functions. It queries public job feeds and reports unavailable sources. Some sites require a provider key or block automated requests. Company board search also works directly with Greenhouse.

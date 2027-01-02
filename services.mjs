@@ -457,16 +457,24 @@ async function myInternshipsSearch({ roles, place, type, now, days }) {
     const href = card.properties.href;
     if (!/\/internships\/(?:[\da-f]{24}|[^/]+-[\da-f]{6,})\/?$/i.test(href)) return [];
     const title = content(card, "h2,h3,h4");
-    if (!title || (roles.length && !roles.some(term=>relevant(term,title)))) return [];
+    if (!title || !compatibleTitle(title,roles)) return [];
     const cardText = nodeText(card).replace(/\s+/g, " ");
     if (!/^india$/i.test(place) && !relevantPlace(place, cardText, workMode(cardText))) return [];
     const labels = selectAll("span", card).map(el => nodeText(el).trim());
     const age = labels.find(label => /^(?:today|yesterday|\d+[dhw]\s+ago)$/i.test(label));
-    const postedAt = relativePosting(age || "", date);
+    const stamp=labels.find(label=>/^Posted \d{1,2} [a-z]{3}/i.test(label))?.slice(7);
+    let postedAt = relativePosting(age || "", date);
+    if (stamp) {
+      const year=new Date(date).getUTCFullYear();
+      const explicit=/20\d{2}/.test(stamp);
+      let time=Date.parse(stamp+(explicit?"":" "+year)+" UTC");
+      if (!explicit && time>date+daysMs) time=Date.parse(stamp+" "+(year-1)+" UTC");
+      if (Number.isFinite(time)) postedAt=new Date(time).toISOString();
+    }
     if (verifiedDate(postedAt, now, days) === false) return [];
     const url = listingURL(href, base, source);
     const mode = labels.map(workMode).find(Boolean) || "";
-    return url ? [{ source, title, url, postedAt, mode, company: labels[0], employmentType: "Internship" }] : [];
+    return url ? [{ source, title, url, postedAt, mode, location:labels.find((v,i)=>i>0 && v && !/^(Posted |Skills|Apply|\d+ openings|\/month)/i.test(v))||"", company: labels[0], employmentType: "Internship" }] : [];
   }).slice(0, 18);
 }
 
@@ -493,7 +501,99 @@ async function carrerliftSearch({role,place}) {
   });
 }
 
+// Public directories and employer APIs. Only fixed hosts are fetched here.
+const feeds = {
+  "Remote OK": "https://remoteok.com/api",
+  Jobicy: "https://jobicy.com/api/jobs?count=100&industry=dev",
+  Remotive: "https://remotive.com/api/remote-jobs",
+  Lever: "https://api.lever.co/v0/postings/cred?mode=json",
+  Ashby: "https://api.ashbyhq.com/posting-api/job-board/sarvam",
+  Himalayas: "https://himalayas.app/jobs/api/search?limit=20",
+};
+function feedListing(source,j) {
+  switch(source) {
+    case "Remote OK": return [j.position,j.company,j.location,j.url,j.date,j.description];
+    case "Jobicy": return [j.jobTitle,j.companyName,j.jobGeo,j.url,j.pubDate,j.jobDescription,j.jobType,j.expiryDate];
+    case "Remotive": return [j.title,j.company_name,j.candidate_required_location,j.url,j.publication_date,j.description,j.job_type];
+    case "Himalayas": return [j.title,j.companyName,j.locationRestrictions?.join(", "),j.guid,
+      new Date(j.pubDate*1000).toISOString(),j.description,j.employmentType,j.expiryDate && new Date(j.expiryDate*1000).toISOString()];
+    case "Ashby": return [j.title,"Sarvam",j.location,j.jobUrl,j.publishedAt,j.descriptionPlain,j.employmentType];
+    case "Lever": return [j.text,"CRED",j.categories?.allLocations?.join(", ") || j.categories?.location,
+      j.hostedUrl,new Date(j.createdAt).toISOString(),j.descriptionPlain,j.categories?.commitment];
+  }
+}
+function compatibleTitle(title,roles) {
+  const normalize=s=>s.toLowerCase().replace(/(full|front|back)[ -](stack|end)/g,"$1$2")
+    .replace(/machine learning/g,"ml").replace(/artificial intelligence/g,"ai");
+  const words=normalize(title).split(/[^a-z0-9+#]+/);
+  return !roles.length || roles.some(role=>normalize(role).split(/[^a-z0-9+#]+/).filter(Boolean).every(w=>words.includes(w)));
+}
+async function readFeed({name,role,roles,place,now}) {
+  const url=new URL(feeds[name]);
+  if (name==="Himalayas") {
+    if (role) url.searchParams.set("q",role);
+    if (india.test(place)) url.searchParams.set("country","IN");
+  }
+  const response=await fetch(url.href,{redirect:"error",signal:AbortSignal.timeout(9000)});
+  if (!response.ok) throw Error("HTTP "+response.status);
+  const data=await response.json();
+  const jobs=Array.isArray(data)?data:data.jobs;
+  if (!Array.isArray(jobs)) throw Error("Invalid feed");
+  const remote=name!=="Lever" && name!=="Ashby";
+  return jobs.flatMap(j=>{
+    if (!j || j.isListed===false || j.legal) return [];
+    let fields;
+    try { fields=feedListing(name,j); } catch { return []; }
+    const [title,company,region,link,postedAt,description,type,expiry]=fields;
+    const url=validateListing(link,sources.get(name));
+    if (!url || !title || !company || !compatibleTitle(title,roles) || Date.parse(expiry)<now) return [];
+    const location=text(region,250);
+    const global=/\b(worldwide|global|anywhere|world wide)\b/i.test(location);
+    const allowed=global || (/^india$/i.test(place)?india.test(location):relevantPlace(place,location,workMode(location)));
+    if (!/^remote$/i.test(place) && !allowed && !(remote && !location)) return [];
+    if (/^remote$/i.test(place) && !remote && !j.isRemote && workMode(location)!=="Remote") return [];
+    return [{source:name,title:plainHTML(title).slice(0,250),company:plainHTML(company).slice(0,160),
+      mode:remote || j.isRemote?"Remote":workMode(location),location:location||"Remote · verify region",
+      postedAt,employmentType:text(type),url,description:plainHTML(description).slice(0,12000),
+      checked:true,checkRegion:remote && !allowed}];
+  });
+}
+
+// Cache normalized public rows only. Never share profile data or provider keys.
+const recent=new Map(), cooldown=new Map();
+async function queryBoard(input) {
+  const {name,role,roles,place,days,type,mode}=input;
+  const key=JSON.stringify([name,role,place,days,type,mode,feeds[name] || name==="MyInternships.in" ? roles : []]);
+  const old=recent.get(key), now=Date.now();
+  if (old?.pending) return old.pending;
+  if (old?.fresh>now) return {rows:old.rows};
+  const backoff=cooldown.get(name);
+  const pending=(async()=>{
+    try {
+      if (backoff?.until>now) throw Error(backoff.reason);
+      const rows=await publicSources[name](input);
+      recent.set(key,{rows,fresh:now+(feeds[name]?900000:300000),expires:now+3600000});
+      return {rows};
+    } catch(e) {
+      const reason=e.message?.match(/HTTP (429|403)/)?.[0];
+      if (reason && !(backoff?.until>now)) cooldown.set(name,{reason,until:now+300000});
+      if (old?.expires>now) {
+        recent.set(key,old);
+        return {rows:old.rows,cached:true};
+      }
+      recent.delete(key);
+      throw e;
+    }
+  })();
+  if (!(backoff?.until>now)) {
+    if (recent.size>=48) recent.delete(recent.keys().next().value);
+    recent.set(key,{pending});
+  }
+  return pending;
+}
+
 const publicSources = {
+  ...Object.fromEntries(Object.keys(feeds).map(name=>[name,readFeed])),
   Carrerlift: carrerliftSearch,
   LinkedIn: linkedInSearch, Unstop: unstopSearch, Internshala: internshalaSearch,
   "MyInternships.in": myInternshipsSearch,
@@ -574,6 +674,7 @@ async function search(input) {
   const google = publicOnly ? "" : providerKey(keys, "gemini");
   const coverage = new Map(selected.map(([name]) => [name, { name, status: brave || google ? "Not reached" : "Needs search key", found: 0 }]));
   let suggestions = "";
+  const bounded=contactSearch || (publicOnly && selected.length>1);
   const partialRows=[];
   let expired=false;
   const publicFeeds = selected.some(([name]) => name === "Company career sites") ? greenhouseBoards : [];
@@ -595,8 +696,8 @@ async function search(input) {
   if (aicte && (type === "Any" || type === "Internship")) {
     const feedsByRole=(targets.length ? targets : roles.length ? roles : [""]).map(role =>
       aicteSearch(role, place, days, now, mode).then(rows=>{
-        if (contactSearch && !expired) partialRows.push(...rows);
-        return contactSearch ? [] : rows;
+        if (bounded && !expired) partialRows.push(...rows);
+        return bounded ? [] : rows;
       }));
     tasks.push(Promise.allSettled(feedsByRole).then(feeds => {
       const fulfilled = feeds.filter(feed => feed.status === "fulfilled");
@@ -607,16 +708,20 @@ async function search(input) {
   } else if (aicte) coverage.get("AICTE Internship Portal").status = "Internships only";
   const livePortals = selected.filter(([name]) => Object.hasOwn(publicSources, name));
   const publicJobs = Promise.all(livePortals.map(async ([name]) => {
-    const queries = name==="MyInternships.in" ? [""] : roles.length ? roles : [""];
+    coverage.get(name).status="Search timed out";
+    const once=name==="MyInternships.in" || (feeds[name] && name!=="Himalayas");
+    const queries = once || !roles.length ? [""] : roles;
+    const step=["LinkedIn","Carrerlift","Himalayas"].includes(name)?1:2;
     const results = [];
     let succeeded = 0;
     const issues=new Set();
-    for (let index = 0; index < queries.length; index += 2) {
-      const batch = await Promise.allSettled(queries.slice(index, index + 2).map(role => publicSources[name]({ role, roles, place, days, type, mode, now })));
+    for (let index = 0; index < queries.length; index += step) {
+      const batch = await Promise.allSettled(queries.slice(index, index + step).map(role => queryBoard({ name,role, roles, place, days, type, mode, now })));
       for (const item of batch) {
         if (item.status === "fulfilled") {
-          results.push(...item.value);
-          if (contactSearch && !expired) partialRows.push(...item.value);
+          results.push(...item.value.rows);
+          if (item.value.cached) issues.add("cached under 1 hour");
+          if (bounded && !expired) partialRows.push(...item.value.rows);
           succeeded++;
         } else {
           const error=item.reason;
@@ -625,13 +730,13 @@ async function search(input) {
           issues.add(/^[A-Za-z0-9_ ]{1,40}$/.test(code) ? code : "unreachable");
         }
       }
-      if (issues.has("HTTP 429") || expired || !succeeded && batch.every(item => item.status === "rejected")) break;
+      if (issues.has("HTTP 429") || issues.has("HTTP 403") || expired || !succeeded && index>=step && batch.every(item => item.status === "rejected")) break;
     }
     coverage.get(name).status = succeeded === queries.length ? "Public listings searched" : succeeded ? "Some roles searched" : "Public source unavailable";
     if (issues.size) coverage.get(name).status+=" ("+[...issues].join(", ")+")";
     return results;
   })).then(rows => rows.flat());
-  if (!contactSearch) tasks.push(publicJobs);
+  if (!bounded) tasks.push(publicJobs);
   const indexedPortals = selected.filter(([name]) => ![hiringSource,"AICTE Internship Portal", ...Object.keys(publicSources)].includes(name));
   if (brave || google) {
     await publicJobs;
@@ -677,20 +782,20 @@ async function search(input) {
     messages.push("Add a Gemini or Brave Search API key under My profile to search boards marked Needs search key. Public boards work without it.");
   }
   let collected;
-  if (contactSearch) {
+  if (bounded) {
     // Slow sources should not hold up contacts from completed feeds.
     const completed=tasks.map(task=>task.then(rows=>{ if (!expired) partialRows.push(...rows); }));
     let timer;
     try {
       await Promise.race([Promise.all([...completed,publicJobs]),new Promise(resolve=>{
-        timer=setTimeout(()=>{expired=true;resolve();},14000);
+        timer=setTimeout(()=>{expired=true;resolve();},contactSearch?14000:20000);
       })]);
     } finally { clearTimeout(timer); }
     if (expired) messages.unshift("Some sources timed out. Showing partial results.");
     collected=partialRows;
   } else collected=(await Promise.all(tasks)).flat();
   const unique = [...new Map(collected.reverse().map(row => [row.url, row])).values()];
-  const indexed = selected.flatMap(([name]) => unique.filter(row => (!row.checked || (input.resumeSearch === true && !row.description && validateListing(row.url,sources.get(name)))) && row.source === name).slice(0, 12));
+  const indexed = selected.filter(([name])=>!cooldown.has(name) || cooldown.get(name).until<=Date.now()).flatMap(([name]) => unique.filter(row => (!row.checked || (input.resumeSearch === true && !row.description && validateListing(row.url,sources.get(name)))) && row.source === name).slice(0, 12));
   const indexedURLs = new Set(indexed.map(row => row.url));
   const checked = [];
   for (let index = 0; index < Math.min(indexed.length, 60); index += 20) {
@@ -702,6 +807,7 @@ async function search(input) {
   let belowPay = 0;
   let unknownPay = 0;
   const results = candidates.flatMap(row => {
+    if (row.source==="Carrerlift" && !compatibleTitle(row.title,roles)) return [];
     if (row.closed || !matchesType(row.title, type, row.employmentType)) return [];
     if (mode !== "Any" && mode !== row.mode) return [];
     const postedAt = verifiedDate(row.postedAt, now, days);
@@ -734,7 +840,7 @@ async function search(input) {
         .slice(0,100-jobs.length));
     }
     for (const job of jobs) coverage.get(job.source).found++;
-    const unavailable=[...coverage.values()].filter(c=>/unavailable|some roles|not reached/i.test(c.status)).map(c=>c.name);
+    const unavailable=[...coverage.values()].filter(c=>/unavailable|some roles|not reached|cached under|timed out/i.test(c.status)).map(c=>c.name);
     return {jobs,coverage:[...coverage.values()],warnings:[...new Set(messages)],scanned:results.length,
       partial:expired || unavailable.length>0,unavailable};
   }

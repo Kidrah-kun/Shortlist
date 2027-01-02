@@ -17,6 +17,10 @@ export const portals = [
   ["Hirist", "hirist.tech", "/", /\/j\/[^/]+/],
   ["Company career sites", "greenhouse.io", "", /\/jobs\/\d+/],
   ["Carrerlift", "carrerlift.in", "/jobs", /^\/jobs\/[a-z0-9-]+-[a-f0-9]{8}\/?$/i],
+  ["Remote OK","remoteok.com","/",/^\/remote-jobs\/[^/]+/],
+  ["Himalayas","himalayas.app","/jobs",/^\/companies\/[^/]+\/jobs\/[^/]+/],
+  ["Jobicy","jobicy.com","/jobs",/^\/jobs\/\d+-/],
+  ["Remotive","remotive.com","/remote-jobs",/^\/remote-jobs\/[^/]+\/[^/]+/],
   ["Lever", "jobs.lever.co", "", /\/[^/]+\/[a-f0-9-]{36}/i],
   ["Ashby", "jobs.ashbyhq.com", "", /\/[^/]+\/[a-f0-9-]{36}/i],
 ];

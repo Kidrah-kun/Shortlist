@@ -406,7 +406,7 @@ function discover() {
         </details>
         <label class="checkbox-label"><input type="checkbox" name="includeUndated"${discovery.includeUndated ? " checked" : ""}> Include listings without a verified posting date</label>
         <div class="actions"><button class="button primary" type="submit"${discoveryRequest ? " disabled" : ""}>${icon("search")} Search live listings</button>${textAction("Manage API keys", "profile")}</div>
-        <p class="subtle">Search preferences are saved on this browser. Carrerlift, LinkedIn, Internshala, Unstop, MyInternships.in, AICTE, and built-in company feeds can be searched without a key.</p>
+        <p class="subtle">Search preferences are saved on this browser. Free search includes remote boards, public internship listings and employer feeds from Greenhouse, Lever and Ashby. Some boards limit searches.</p>
       </form>
     </section>
     <section class="card discovery-results-card" aria-labelledby="discovery-results-title">
@@ -470,6 +470,20 @@ function refinementPanel() {
     </form></details>`;
 }
 
+let outreachFallback="";
+function boardFallback(coverage=[],criteria={}) {
+  const role=searchRoles(criteria.keywords)[0] || "";
+  const destinations={
+    LinkedIn:"https://www.linkedin.com/jobs/search/?"+new URLSearchParams({keywords:role,location:criteria.place||"India"}),
+    Carrerlift:"https://www.carrerlift.in/jobs?"+new URLSearchParams({q:role}),
+    "MyInternships.in":"https://myinternships.in/internships"
+  };
+  const links=coverage.filter(c=>Object.hasOwn(destinations,c.name) &&
+    /unavailable|some roles|timed out|cached under/i.test(c.status)).map(c=>external(c.name,destinations[c.name]));
+  return links.length ? `<div class="form-stack"><small>Limited coverage. Check the board directly or paste a listing.</small>
+    <div class="actions">${links.join("")}${action("Paste a listing","add","plus")}</div></div>` : "";
+}
+
 function discoveryResults() {
   const snapshot = discoverFeed();
   const status = discoveryStatus || (!searchSnapshot ? previewStatus : "");
@@ -498,6 +512,7 @@ function discoveryResults() {
     <h3>${jobs.length} ${jobs.length === 1 ? "listing" : "listings"} found</h3>
     <p class="subtle">${h(subtitle)}</p>
     ${relatedRoles?.length ? `<div class="related-roles"><strong class="subtle">Also searched</strong>${relatedRoles.map(role => `<span class="chip fit">${h(role.title)}</span>`).join("")}</div>` : ""}
+    ${boardFallback(coverage,criteria)}
     ${warnings.map(message => `<p class="subtle">${h(message)}</p>`).join("")}
     ${coverage?.length ? `<details class="source-picker"><summary>Search coverage by portal</summary><div class="source-options coverage-list">${coverage.map(source =>
       `<div><strong>${h(source.name)}</strong><small class="muted">${h(source.status)} · ${source.found} matched</small></div>`).join("")}</div></details>` : ""}
@@ -1842,7 +1857,7 @@ function contactNote(job,draft) {
   return `<small class="match-note">${job.checkRegion?"Verify regional eligibility first. ":""}${h(label)}${matched ? `<br>Posting excerpt · ${h(source.evidence)}` : ""}</small>`;
 }
 
-const resumeSources=["Carrerlift","HN · Who is hiring?","LinkedIn","Internshala","Unstop","MyInternships.in","AICTE Internship Portal","Company career sites"];
+const resumeSources=["Himalayas","Remote OK","Jobicy","Remotive","Ashby","Lever","Carrerlift","HN · Who is hiring?","LinkedIn","Internshala","Unstop","MyInternships.in","AICTE Internship Portal","Company career sites"];
 function matchSetup() {
   if (discoveryRequest) return notify("A search is already in progress.");
   const roles=suggestedRoles(state.profile);
@@ -2042,6 +2057,7 @@ function outreachBuilder() {
       <small class="subtle">Last 31 days plus undated listings. Company and role searches go to public sources. Names and résumés are matched locally. No addresses are guessed.</small>
       <p class="form-error" role="status"></p>
     </form>`}
+    <div id="outreach-fallback">${outreachFallback}</div>
   </section>`;
 }
 
@@ -2069,6 +2085,10 @@ async function buildOutreach(form) {
   const button=form.querySelector("button[type=submit]");
   const status=form.querySelector('[role="status"]');
   if (button.disabled || batchWorking) return;
+  batchStatus="";
+  outreachFallback="";
+  document.querySelector("#batch-status").textContent="";
+  document.querySelector("#outreach-fallback").replaceChildren();
   const prefs={...formValues(form),includePortals:form.elements.includePortals.checked,junior:form.elements.junior.checked,remote:form.elements.remote.checked};
   const base=state;
   button.disabled=true;
@@ -2085,6 +2105,8 @@ async function buildOutreach(form) {
     const result=await postJSON("discover",{contactSearch:true,includePortals:prefs.includePortals,resumeSearch:true,publicOnly:true,keywords:roles.join(", "),
       companies:prefs.companies,place:prefs.place,type:prefs.type,days:31,includeRemote:prefs.remote,includeUndated:true,sources:resumeSources});
     if (!form.isConnected || base!==state || staleWorkspace) return notify("Workspace changed. Run outreach again.");
+    outreachFallback=boardFallback(result.coverage,{keywords:roles.join(","),place:prefs.place});
+    document.querySelector("#outreach-fallback").innerHTML=outreachFallback;
     const coverage=result.partial ? "Partial results. "+(result.unavailable?.length ? "Limited coverage from "+result.unavailable.join(", ")+". " : "Some sources timed out. ") : "";
     const candidates=result.jobs;
     const rows=outreachMatches(candidates,profiles,base.jobs,base.drafts,prefs);
@@ -2123,7 +2145,7 @@ async function buildOutreach(form) {
     sendJobs.clear();
     ready.forEach(id=>sendJobs.add(id));
     sendLimit=Number(prefs.limit);
-    batchStatus=coverage+"Checked "+result.scanned+" postings. Created "+(count-portalsSaved)+" drafts. "+(portalsSaved?portalsSaved+" more saved in Applications. ":"")+ready.length+" selected for review. Nothing sent.";
+    batchStatus=coverage+"Checked "+result.scanned+" postings. Created "+(count-portalsSaved)+(count-portalsSaved===1?" draft. ":" drafts. ")+(portalsSaved?portalsSaved+" more saved in Applications. ":"")+ready.length+" selected for review. Nothing sent.";
     render();
     if (gmail.connected && ready.length) reviewBatch(null);
     else document.querySelector("#draft-filter")?.scrollIntoView({block:"center"});
