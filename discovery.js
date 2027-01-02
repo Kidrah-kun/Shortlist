@@ -1,4 +1,6 @@
 export const portals = [
+  ["HireDoor","hiredoor.in","/jobs",/^\/jobs\/[a-z0-9-]+-[a-f0-9]{6}$/],
+  ["FirstHire","getfirsthire.com","/internships",/^\/jobs\/[a-z0-9-]+-[a-f0-9]{64}$/],
   ["HN · Who is hiring?", "news.ycombinator.com", "/submitted?id=whoishiring", /^\/item$/],
   ["LinkedIn", "linkedin.com", "/jobs", /\/jobs\/view\//],
   ["Internshala", "internshala.com", "/internships/", /\/(?:internship\/detail|job\/detail|fresher-job\/detail)\//],
@@ -102,7 +104,7 @@ export const india = /\b(?:india|bengaluru|bangalore|mumbai|delhi|hyderabad|pune
 
 // Explicit allowlist for the read-only resource. Never serialize the workspace.
 export function publicFilters(input) {
-  const fields=["keywords","place","type","mode","days","minPay","payPeriod","includeRemote",
+  const fields=["directoryPage","keywords","place","type","mode","days","minPay","payPeriod","includeRemote",
     "includeUndated","includeUnknownPay","contactSearch","resumeSearch","includePortals","companies"];
   const filters={publicOnly:true,sources:portals.map(([name])=>name).filter(name=>input.sources?.includes(name))};
   for (const key of fields) {

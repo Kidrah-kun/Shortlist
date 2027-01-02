@@ -472,18 +472,19 @@ function refinementPanel() {
     </form></details>`;
 }
 
-let outreachFallback="";
+let outreachFallback="", moreDirectories=null;
 function boardFallback(coverage=[],criteria={}) {
   const roles=searchRoles(criteria.keywords);
   const role=roles[0] || "";
   const destinations={
+    HireDoor:"https://hiredoor.in/jobs", FirstHire:"https://getfirsthire.com/internships",
     LinkedIn:"https://www.linkedin.com/jobs/search/?"+new URLSearchParams({keywords:role,location:criteria.place||"India"}),
     Carrerlift:"https://www.carrerlift.in/jobs?"+new URLSearchParams({q:role}),
     "MyInternships.in":"https://myinternships.in/internships"
   };
   const links=coverage.filter(c=>Object.hasOwn(destinations,c.name) &&
     /unavailable|some roles|timed out|cached under/i.test(c.status)).flatMap(c=>{
-      if (c.name==="MyInternships.in" || roles.length<2) return [external(c.name,destinations[c.name])];
+      if (!["LinkedIn","Carrerlift"].includes(c.name) || roles.length<2) return [external(c.name,destinations[c.name])];
       return roles.map(term=>{
         const url=new URL(destinations[c.name]);
         url.searchParams.set(c.name==="LinkedIn"?"keywords":"q",term);
@@ -1495,6 +1496,10 @@ document.addEventListener("click", event => {
   if (name === "match-resume") matchSetup();
   if (name === "review-matches") openMatches();
   if (name === "draft-saved") openMatches(true);
+  if (name==="more-directories" && moreDirectories) {
+    const form=document.getElementById("outreach-builder");
+    if (form.reportValidity()) void buildOutreach(form,moreDirectories);
+  }
   if (name === "select-direct") {
     const seen=new Set();
     sendJobs.clear();
@@ -1894,7 +1899,7 @@ function contactNote(job,draft) {
   return `${evidence}<small class="match-note">${job.checkRegion?"Verify regional eligibility first. ":""}${h([draftIssue(job,draft),label,attachmentFor(state,job,draft)?.name].filter(Boolean).join(" · "))}${matched ? `<br>Posting excerpt · ${h(source.evidence)}` : ""}</small>`;
 }
 
-const resumeSources=["Himalayas","Remote OK","Jobicy","Remotive","Ashby","Lever","Carrerlift","HN · Who is hiring?","LinkedIn","Internshala","Unstop","MyInternships.in","AICTE Internship Portal","Company career sites"];
+const resumeSources=["HireDoor","FirstHire","Himalayas","Remote OK","Jobicy","Remotive","Ashby","Lever","Carrerlift","HN · Who is hiring?","LinkedIn","Internshala","Unstop","MyInternships.in","AICTE Internship Portal","Company career sites"];
 function matchSetup() {
   if (discoveryRequest) return notify("A search is already in progress.");
   const roles=suggestedRoles(state.profile);
@@ -2065,7 +2070,7 @@ function outreachBuilder() {
   const files=Object.values(state.resumes || {}).filter(file=>!file.profileCopy);
   return `<section class="card form-stack">
     <div><div class="eyebrow">FROM RÉSUMÉ TO INBOX</div><h2>Find hiring contacts</h2>
-    <p class="subtle">Shortlist checks live postings for public recruiting addresses, matches a résumé and writes each email. Review before Gmail sends.</p></div>
+    <p class="subtle">Shortlist checks HireDoor, FirstHire and other public boards for recruiting addresses, matches a résumé and drafts emails for review.</p></div>
     ${!files.length && !state.attachment ? action("Upload a résumé","profile","user","primary") : `
     <form id="outreach-builder" class="form-stack">
       <p class="subtle">${files.length ? files.length+" saved résumés" : h(state.attachment.name)} · Previously drafted addresses are skipped.</p>
@@ -2115,7 +2120,7 @@ async function outreachProfiles() {
   return {files,profiles};
 }
 
-async function buildOutreach(form) {
+async function buildOutreach(form,continuation=null) {
   const button=form.querySelector("button[type=submit]");
   const status=form.querySelector('[role="status"]');
   if (button.disabled || batchWorking) return;
@@ -2136,16 +2141,43 @@ async function buildOutreach(form) {
     if (!roles.length || prefs.companies.split(",").length>5) throw Error("Enter role keywords and up to five companies.");
     for (const p of profiles) p.roles=roles.join(", ");
     status.textContent="Searching public job boards. Slow sources may return partial results…";
-    const result=await postJSON("discover",{contactSearch:true,includePortals:prefs.includePortals,resumeSearch:true,publicOnly:true,keywords:roles.join(", "),
-      companies:prefs.companies,place:prefs.place,type:prefs.type,days:31,includeRemote:prefs.remote,includeUndated:true,sources:resumeSources});
-    if (!form.isConnected || base!==state || staleWorkspace) return notify("Workspace changed. Run outreach again.");
-    outreachFallback=boardFallback(result.coverage,{keywords:roles.join(","),place:prefs.place});
+    const query={contactSearch:true,includePortals:prefs.includePortals,resumeSearch:true,publicOnly:true,keywords:roles.join(", "),
+      companies:prefs.companies,place:prefs.place,type:prefs.type,days:31,includeRemote:prefs.remote,includeUndated:true};
+    const signature=JSON.stringify([query,prefs]);
+    const next=continuation?.signature===signature ? continuation : null;
+    let sources=next?.sources || resumeSources, directoryPage=next?.page || 0;
+    const result={jobs:[],coverage:[],scanned:0};
+    const unavailable=new Set();
+    let rows=[];
+    // Search deeper only while there is room for more addressed matches.
+    for (let pass=0; pass<3 && sources.length; pass++) {
+      if (directoryPage) status.textContent="Checking more postings from "+sources.join(" and ")+" (page "+(directoryPage+1)+")…";
+      let part;
+      try { part=await postJSON("discover",{...query,sources,directoryPage}); }
+      catch (error) {
+        if (!pass) throw error;
+        sources.forEach(name=>unavailable.add(name));
+        result.partial=true;
+        break;
+      }
+      if (!form.isConnected || base!==state || staleWorkspace) return notify("Workspace changed. Run outreach again.");
+      result.jobs.push(...part.jobs);
+      result.scanned+=part.scanned;
+      result.partial ||= part.partial;
+      result.coverage.push(...part.coverage);
+      for (const name of part.unavailable || []) unavailable.add(name);
+      rows=outreachMatches(result.jobs,profiles,base.jobs,base.drafts,prefs);
+      sources=part.coverage.filter(c=>c.more && !/unavailable|429|403/i.test(c.status)).map(c=>c.name);
+      directoryPage++;
+      if (rows.filter(r=>r.contact).length>=Number(prefs.limit)) break;
+    }
+    moreDirectories=sources.length ? {sources,page:directoryPage,signature} : null;
+    outreachFallback=boardFallback(result.coverage,{keywords:roles.join(","),place:prefs.place})+
+      (moreDirectories ? action("Search more from "+sources.join(" and "),"more-directories","search") : "");
     document.querySelector("#outreach-fallback").innerHTML=outreachFallback;
-    const coverage=result.partial ? "Partial results. "+(result.unavailable?.length ? "Limited coverage from "+result.unavailable.join(", ")+". " : "Some sources timed out. ") : "";
-    const candidates=result.jobs;
-    const rows=outreachMatches(candidates,profiles,base.jobs,base.drafts,prefs);
+    const coverage=result.partial ? "Partial results. "+(unavailable.size ? "Limited coverage from "+[...unavailable].join(", ")+". " : "Some sources timed out. ") : "";
     if (!rows.length) {
-      status.textContent=coverage+"Checked "+result.scanned+" postings. No new matches. Try broader roles or different companies.";
+      status.textContent=coverage+"Checked "+result.scanned+" postings. No new matches on these pages.";
       return;
     }
     let portalsSaved=0;

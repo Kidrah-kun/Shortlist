@@ -36,6 +36,10 @@ The extension has access to the active tab on click. Save listing includes up to
 
 ## Free job coverage
 
+**HireDoor and FirstHire** are available in Discover and included automatically in Outreach. Shortlist reads HireDoor’s public job index and FirstHire’s India directories, checks individual postings and retains the original link with each draft. The finder checks up to three pages per run, with up to 15 HireDoor and 9 FirstHire postings per page. Use **Search more** to continue when more pages are available. A listing may only offer a web form. Enable **Also save matching roles without email** to keep those opportunities in Applications.
+
+The search uses public pages without a paid search key. It skips expired listings with a published end date and does not use a board’s reporting address as a recruiter. Confirm any special subject line, required links and eligibility in the original posting before sending.
+
 Shortlist searches Remote OK, Jobicy, Himalayas and Remotive, plus direct listings from CRED on Lever and Sarvam on Ashby. Each result links to the original posting. These sources supplement Greenhouse, AICTE, HN and the public Indian boards. Select sources under **Find opportunities → Job boards and sources**. Existing saved filters retain their selections.
 
 When a board refuses requests or limits traffic, Shortlist pauses queries to that board for five minutes on the current server instance. Recent results for the same filters may be reused for up to an hour and are labelled during outages. Direct board links remain available. Coverage depends on board access, listing dates and geography. Portal listings can be saved without generating email addresses.

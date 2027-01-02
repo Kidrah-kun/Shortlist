@@ -151,21 +151,25 @@ export function outreachMatches(jobs, profiles, saved, drafts, prefs) {
   for (const p of profiles) if (p.sender) excluded.add(p.sender.toLowerCase());
   const matches=[];
   const visited=new Set();
+  // Prefer the posting with a published contact when the same opening is syndicated.
+  const candidates=jobs.map(job=>({job,addressed:!!contactFor(job)}))
+    .sort((a,b)=>Number(b.addressed)-Number(a.addressed)).map(row=>row.job);
   for (const profile of profiles) {
     const grad=Number(prefs.graduation || profile.resumeText?.match(/\b(20\d{2})\s*\(expected\)/i)?.[1]);
-    const rows=rankMatches(jobs,profile,saved.filter(j=>priorURLs.has(j.url)),prefs.junior);
+    const rows=rankMatches(candidates,profile,saved.filter(j=>priorURLs.has(j.url)),prefs.junior);
     for (const row of rows) {
       const {job,contact,fit}=row;
       if (!contact && (!prefs.includePortals || people.length || job.checkRegion || job.description?.includes("@") ||
           (prefs.contact && prefs.contact!=="Any hiring contact") || saved.some(j=>j.url===job.url))) continue;
       if (excluded.has(contact?.email) || !fit.matched.length) continue;
       const batch=job.description?.match(/\b(?:eligible )?batch(?:es)?[: ]+((?:20\d{2})(?:(?:\s*[,/–-]\s*| and | to | or )20\d{2})*)/i)?.[1];
+      if (grad>new Date().getFullYear()+1 && /\bfinal.year students? only\b/i.test(job.description)) continue;
       if (grad && batch) {
         const years=batch.match(/20\d{2}/g).map(Number);
         if (!years.includes(grad) && !(/[–-]| to /.test(batch) && grad>=years[0] && grad<=years.at(-1))) continue;
       }
       if (priorURLs.has(job.url) || /^(?:remote|hiring|we.re hiring)\b/i.test(job.title)) continue;
-      const roleWords=s=>s.toLowerCase().replace(/(front|back)[ -]end/g,"$1end").replace(/full[ -]?stack/g,"fullstack").match(/[a-z0-9+#]+/g)||[];
+      const roleWords=s=>s.toLowerCase().replace(/machine learning/g,"ml").replace(/artificial intelligence/g,"ai").replace(/(front|back)[ -]end/g,"$1end").replace(/full[ -]?stack/g,"fullstack").match(/[a-z0-9+#]+/g)||[];
       const title=roleWords(job.title);
       const matchesRole=searchRoles(prefs.roles||profile.roles).some(role=>{
         const parts=roleWords(role).filter(w=>!["developer","engineer","internship","intern","junior"].includes(w));
@@ -207,7 +211,7 @@ export function outreachDraft(row,prefs) {
   const inquiry=prefs.purpose==="Ask for a referral" || !contact.direct;
   const draft=applicationDraft({...job,email:contact.email},profile,true,{...contact,direct:!inquiry});
   if (contact.name) draft.body=draft.body.replace(/^Hello [^\n]+/, "Hello "+contact.name.split(" ")[0]+",");
-  const subject=job.description.match(/(?:email )?subject(?: line| format)?\s*(?:is|:|[-–])?\s*["“']([^"”'\n]{3,150})["”']/i)?.[1];
+  const subject=job.description.match(/(?:email )?subject(?: line| format| title)?\s*(?:is|:|[-–])?\s*["“']([^"”'\n]{3,150})["”']/i)?.[1];
   if (subject && !inquiry && /application|intern|engineer|developer|role/i.test(subject))
     draft.subject=subject.replace(/\[(?:your )?(?:full )?name\]/ig,profile.name);
   if (!inquiry) {
@@ -216,5 +220,10 @@ export function outreachDraft(row,prefs) {
   }
   const channel=inquiry ? "Inquiry" : /(?:apply|register|submit).{0,60}portal.{0,30}(?:and|also)|also apply (?:on|via)/i.test(job.description)
     ? "Portal + email" : "Email application";
+  if (["HireDoor","FirstHire"].includes(job.source)) {
+    draft.contactSource=job.url;
+    if (!inquiry && !subject && /(?:specified|required) subject|subject (?:line|title|format)|with (?:the )?subject\b/i.test(job.description))
+      draft.subject="[Check required subject] "+draft.subject;
+  }
   return {draft:{...draft,resumeId:profile.resumeId},channel};
 }

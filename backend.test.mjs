@@ -458,3 +458,58 @@ test("a throttled first query still returns cached later keywords without retryi
   assert.equal(mock.mock.calls.length,prior+1);
   assert.equal(result.jobs[0].title,"React Developer");
 });
+
+test("HireDoor and FirstHire produce source-linked drafts with matching attachments and no sends",async t=>{
+  const hire="https://hiredoor.in/jobs/frontend-intern-123abc";
+  const first="/jobs/machine-learning-intern-example-"+"a".repeat(64);
+  const rejected=["abc123","bad123","bad456","bad789"];
+  const now=new Date().toISOString();
+  const mock=t.mock.method(globalThis,"fetch",async (url,opts)=>{
+    assert.equal(opts.redirect,"error");
+    const u=new URL(url);
+    assert.ok(["hiredoor.in","getfirsthire.com"].includes(u.hostname));
+    if (u.pathname==="/sitemap-jobs.xml") return new Response([hire,...rejected.map(id=>hire.replace("123abc",id)),
+      "https://other.test/jobs/frontend-intern-012345"].map(link=>"<loc>"+link+"</loc>").join(""));
+    if (u.hostname==="hiredoor.in") {
+      const data={"@type":"JobPosting",url,title:"Frontend Intern",description:"React and JavaScript. Use the subject “Frontend Intern - [Your Name]”.",
+        hiringOrganization:{name:"Example"},educationRequirements:{description:"Graduating batch 2026–2028"},
+        datePosted:now,jobLocationType:"TELECOMMUTE",validThrough:url.endsWith("abc123")?"2000-01-01":undefined};
+      const address=url.endsWith("bad789")?"info@hiredoor.in":"apply@example.test";
+      const link='<span>How to apply</span><span></span><span>Mail to<!-- --> <a href="mailto:'+address+'?subject=Example">'+
+        (url.endsWith("bad123")?"other@example.test":address)+'</a></span>';
+      return new Response('<script type="application/ld+json">'+JSON.stringify(data)+'</script>'+
+        '<a href="mailto:info@hiredoor.in">Report job</a>'+link+(url.endsWith("bad456")?link.replaceAll("apply@","two@"):""));
+    }
+    if (u.pathname===first) return new Response('<article><h1>Machine Learning Intern</h1><p>Lab</p>'+
+      '<div class="prose-job"><p>Python, machine learning and NLP.</p></div>'+
+      '<div class="prose-job"><p>Mail your CV to talent@lab.test with the subject title “Application for ML Intern”.</p></div>'+
+      '<footer>Send CV to ignore@example.test</footer></article>');
+    return new Response('<a href="'+first+'"><h2>Machine Learning Intern</h2><p>Lab · Delhi, India</p></a>');
+  });
+  const query={sources:["HireDoor","FirstHire"],publicOnly:true,contactSearch:true,includeUndated:true,keywords:"Frontend, Machine Learning",type:"Internship"};
+  const [code,r]=await request("discover",query);
+  assert.equal(code,200);
+  assert.equal(r.jobs.length,2);
+  const people=[profiles[0],{...profiles[1],skills:"Python, NLP",evidence:"I built a Python classifier."}];
+  const prefs={graduation:"2028",roles:query.keywords,type:"Internship"};
+  const matches=outreachMatches(r.jobs,people,[],{},prefs);
+  assert.equal(matches.length,2);
+  for (const match of matches) {
+    const {draft,channel}=outreachDraft(match,prefs);
+    const web=match.job.source==="HireDoor";
+    assert.equal(draft.email,web?"apply@example.test":"talent@lab.test");
+    assert.equal(draft.subject,web?"Frontend Intern - Test Person":"Application for ML Intern");
+    assert.equal(channel,"Email application");
+    assert.equal(draft.contactSource,match.job.url);
+    assert.equal(draft.resumeId,web?"web":"ml");
+    const file={name:draft.resumeId+".pdf",data:btoa("synthetic pdf")};
+    const message=makeMessage(draft,attachmentFor({resumes:{[draft.resumeId]:file}},match.job,draft));
+    assert.match(message,/X-Unsent: 1/);
+    assert.ok(message.includes(file.name));
+  }
+  const prior=mock.mock.calls.length;
+  await request("discover",query);
+  assert.equal(mock.mock.calls.length,prior);
+  assert.equal(outreachMatches(r.jobs,people,[],{},{...prefs,graduation:"2030"}).length,1);
+  assert.ok(mock.mock.calls.every(call=>!call.arguments[1].method || call.arguments[1].method==="GET"));
+});

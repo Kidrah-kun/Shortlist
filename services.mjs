@@ -195,6 +195,151 @@ async function groundedSearch(key, selected, jobQuery, days, today) {
   return { rows: results.filter(row => row?.title), suggestions: text(grounding.searchEntryPoint?.renderedContent, 24000) };
 }
 
+// Only public, server-rendered directories and individual postings. Share parsed
+// results across role queries, without caching a searcher's profile or filters.
+const directorySources = new Set(["HireDoor","FirstHire"]);
+const directoryCache = new Map();
+async function boardResource(source,url,parse,index=false) {
+  const now=Date.now(), prior=directoryCache.get(url);
+  if (prior?.expires>now) return prior.promise;
+  if (cooldown.get(source)?.until>now) throw Error(cooldown.get(source).reason);
+  const promise=(async()=>{
+    const response=await fetch(url,{redirect:"error",signal:AbortSignal.timeout(4500)});
+    if (!response.ok) {
+      const reason="HTTP "+response.status;
+      if ([429,403].includes(response.status)) cooldown.set(source,{reason,until:Date.now()+300000});
+      await response.body?.cancel();
+      throw Error(reason);
+    }
+    const reader=response.body.getReader(), decoder=new TextDecoder();
+    let html="";
+    try {
+      while (true) {
+        const {value,done}=await reader.read();
+        if (done) break;
+        html+=decoder.decode(value,{stream:true});
+        if (html.length>2_000_000) throw Error("Page too large");
+      }
+    } finally { await reader.cancel(); }
+    return parse(html+decoder.decode());
+  })();
+  if (directoryCache.size>=180) directoryCache.delete(directoryCache.keys().next().value);
+  directoryCache.set(url,{promise,expires:now+(index?300000:900000)});
+  try { return await promise; }
+  catch (err) { directoryCache.delete(url); throw err; }
+}
+
+function directoryURL(source,href) {
+  const portal=sources.get(source);
+  const url=listingURL(href,"https://"+portal[1],source);
+  return url && new URL(url).origin==="https://"+portal[1] ? url.split("?")[0] : "";
+}
+
+function hireDoorPosting(html,url) {
+  const posting=postingFromHTML(html);
+  if (!posting || (posting.url && directoryURL("HireDoor",posting.url)!==url)) return null;
+  const title=text(posting.title,250), company=text(posting.hiringOrganization?.name,160);
+  if (!title || !company) return null;
+  const location=[posting.jobLocation].flat().map(l=>l?.address).filter(Boolean)
+    .map(a=>[a.addressLocality,a.addressRegion,a.addressCountry].filter(x=>typeof x==="string").join(", ")).join(" / ");
+  const mode=workMode(posting.jobLocationType) || workMode(location);
+  const graduation=text(posting.educationRequirements?.description,200);
+  const description=[plainHTML(posting.description),graduation,text(posting.skills,500)].filter(Boolean).join("\n")
+    .replace(/[\w.+-]+@(?:[\w-]+\.)?hiredoor\.in\b/gi,"");
+  // The footer and "Report this job" also contain mailto links. Only trust a
+  // visible Mail to link in the application instructions with matching text.
+  const visible=html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,"").replace(/<!--[\s\S]*?-->/g,"");
+  const emails=new Set();
+  for (const [,address,label] of visible.matchAll(/How to apply\s*<\/span>[^<]*(?:<span\b[^>]*>\s*(?:<\/span>)?\s*){1,3}Mail to\s*<a\b[^>]*href="mailto:([\w.+-]+@[\w.-]+\.[a-z]+)(?:\?[^"]*)?"[^>]*>([^<]+)<\/a>/gi)) {
+    if (label.trim().toLowerCase()===address.toLowerCase() && !/@(?:[\w-]+\.)?hiredoor\.in$/i.test(address))
+      emails.add(address.toLowerCase());
+  }
+  return {source:"HireDoor",url,title,company,location:location || mode,mode,checked:true,
+    description:description.slice(0,11500)+(emails.size===1?"\nApplication contact: "+[...emails][0]:""),
+    postedAt:text(posting.datePosted,60),expiresAt:Date.parse(posting.validThrough),
+    employmentType:[posting.employmentType].flat().join(" "),pay:payFromPosting(posting.baseSalary)};
+}
+
+function firstHirePosting(html,url) {
+  const article=select("article",fromHtml(html,{fragment:true}));
+  if (!article) return null;
+  const title=content(article,"h1"),company=content(article,"h1 + p");
+  const sections=selectAll(".prose-job",article);
+  if (!title || !company || !sections.length) return null;
+  const lines=sections.flatMap(section=>{
+    const blocks=selectAll("p,li,h3",section);
+    return (blocks.length?blocks:[section]).map(el=>nodeText(el).trim()).filter(Boolean);
+  });
+  const description=lines.join("\n").slice(0,12000).replace(/[\w.+-]+@(?:[\w-]+\.)?getfirsthire\.com\b/gi,"");
+  const stamp=nodeText(article).match(/Posted\s+(\d{1,2} [a-z]{3} 20\d\d),\s*(\d\d:\d\d) IST/i);
+  const date=stamp && Date.parse(stamp[1]+" "+stamp[2]+" GMT+0530");
+  return {source:"FirstHire",url,title:title.slice(0,250),company:company.slice(0,160),description,checked:true,
+    postedAt:Number.isFinite(date)?new Date(date).toISOString():"",mode:workMode(description)};
+}
+
+async function directorySearch({name,roles,place,type,now,page,emit,stop}) {
+  const hire=name==="HireDoor";
+  let candidates=[],failed=0;
+  if (hire) {
+    candidates=await boardResource(name,"https://hiredoor.in/sitemap-jobs.xml",xml=>{
+      const list=[];
+      for (const [,href] of xml.matchAll(/<loc>(https:\/\/hiredoor\.in\/jobs\/[a-z0-9-]+)<\/loc>/g)) {
+        const url=directoryURL(name,href);
+        if (url) list.push({url,title:url.split("/").pop().slice(0,-7).replaceAll("-"," ")});
+      }
+      if (!list.length) throw Error("Invalid job index");
+      return list;
+    },true);
+  } else {
+    const paths=new Set(type==="Internship"?["/internships"]:["/"]);
+    if (type==="Any") paths.add("/internships");
+    const keywords=roles.join(" ");
+    if (/full.?stack|mern|web/i.test(keywords)) paths.add("/fresher-full-stack-developer-jobs");
+    if (/software|backend|node/i.test(keywords)) paths.add("/fresher-software-developer-jobs");
+    if (/front.?end|react/i.test(keywords)) paths.add("/fresher-frontend-developer-jobs");
+    if (/data|machine learning|\bai\b|\bml\b|python/i.test(keywords)) paths.add("/fresher-data-scientist-jobs");
+    const pages=await Promise.allSettled([...paths].map(path=>boardResource(name,"https://getfirsthire.com"+path,html=>{
+      const doc=fromHtml(html,{fragment:true});
+      const list=selectAll('a[href^="/jobs/"]',doc).flatMap(a=>{
+        const url=directoryURL(name,a.properties.href), title=content(a,"h2,h3");
+        const location=content(a,"p").split(" · ").slice(1).join(", ");
+        return url && title ? [{url,title,location}] : [];
+      });
+      if (!list.length) throw Error("Invalid job directory");
+      return list;
+    },true)));
+    for (const result of pages) {
+      if (result.status==="fulfilled") candidates.push(...result.value);
+      else failed++;
+    }
+    if (!candidates.length) throw pages[0].reason;
+  }
+  const filtered=[...new Map(candidates.filter(c=>compatibleTitle(c.title,roles) &&
+    (type!=="Job" && type!=="Internship" || matchesType(c.title,type))).map(c=>[c.url,c])).values()];
+  const size=hire?15:9;
+  const start=page*size;
+  const queue=filtered.slice(start,start+size);
+  let completed=0;
+  async function worker() {
+    while (queue.length && !stop() && Date.now()-now<11000) {
+      const candidate=queue.shift();
+      try {
+        const row=await boardResource(name,candidate.url,html=>(hire?hireDoorPosting:firstHirePosting)(html,candidate.url));
+        if (!row) { failed++; continue; }
+        completed++;
+        const location=row.location || candidate.location || "";
+        const mode=row.mode || workMode(location);
+        if (row.expiresAt<now || !compatibleTitle(row.title,roles) ||
+            !relevantPlace(place,location,mode) ||
+            /\b(?:applications? (?:are )?closed|no longer (?:accepting applications|hiring)|position (?:is )?filled)\b/i.test(row.description)) continue;
+        emit({...row,location,mode});
+      } catch { failed++; }
+    }
+  }
+  await Promise.all(Array.from({length:3},worker));
+  return {completed,failed:failed+queue.length,more:filtered.length>start+size};
+}
+
 function verifiedDate(value, now, days) {
   const timestamp = Date.parse(value);
   if (!Number.isFinite(timestamp)) return null;
@@ -719,6 +864,23 @@ async function search(input) {
       return fulfilled.flatMap(feed => feed.value);
     }));
   } else if (aicte) coverage.get("AICTE Internship Portal").status = "Internships only";
+  for (const name of directorySources) {
+    if (!coverage.has(name)) continue;
+    const entry=coverage.get(name), rows=[];
+    entry.status="Search timed out";
+    const page=Number.isInteger(input.directoryPage) ? Math.max(0,Math.min(200,input.directoryPage)) : 0;
+    tasks.push(directorySearch({name,roles,place,type,now,page,stop:()=>expired,
+      emit:row=>{ if (!expired) (bounded?partialRows:rows).push(row); }
+    }).then(({completed,failed,more})=>{
+      entry.more=more;
+      entry.status=failed ? (completed?"Some roles searched":"Public source unavailable") : "Public listings searched";
+      if (failed) entry.status+=" ("+(cooldown.get(name)?.reason || failed+" pages unavailable")+")";
+      return rows;
+    }).catch(()=>{
+      entry.status="Public source unavailable";
+      return rows;
+    }));
+  }
   const livePortals = selected.filter(([name]) => Object.hasOwn(publicSources, name));
   const publicJobs = Promise.all(livePortals.map(async ([name]) => {
     coverage.get(name).status="Search timed out";
@@ -764,7 +926,7 @@ async function search(input) {
     return results;
   })).then(rows => rows.flat());
   if (!bounded) tasks.push(publicJobs);
-  const indexedPortals = selected.filter(([name]) => ![hiringSource,"AICTE Internship Portal", ...Object.keys(publicSources)].includes(name));
+  const indexedPortals = selected.filter(([name]) => ![hiringSource,"AICTE Internship Portal",...directorySources, ...Object.keys(publicSources)].includes(name));
   if (brave || google) {
     await publicJobs;
     indexedPortals.push(...livePortals.filter(([name]) => coverage.get(name).status.startsWith("Public source unavailable")));
@@ -822,7 +984,7 @@ async function search(input) {
     collected=partialRows;
   } else collected=(await Promise.all(tasks)).flat();
   const unique = [...new Map(collected.reverse().map(row => [row.url, row])).values()];
-  const indexed = selected.filter(([name])=>!cooldown.has(name) || cooldown.get(name).until<=Date.now()).flatMap(([name]) => unique.filter(row => (!row.checked || (input.resumeSearch === true && !row.description && validateListing(row.url,sources.get(name)))) && row.source === name).slice(0, 12));
+  const indexed = selected.filter(([name])=>!cooldown.has(name) || cooldown.get(name).until<=Date.now()).flatMap(([name]) => unique.filter(row => (!row.checked || (input.resumeSearch === true && !directorySources.has(name) && !row.description && validateListing(row.url,sources.get(name)))) && row.source === name).slice(0, 12));
   const indexedURLs = new Set(indexed.map(row => row.url));
   const checked = [];
   for (let index = 0; index < Math.min(indexed.length, 60); index += 20) {
